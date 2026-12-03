@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">栖帖 · NGA</string>
+    <style name="Theme.NgaClient" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowBackground">#F4F5EF</item>
+    </style>
+</resources>

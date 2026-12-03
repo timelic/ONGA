@@ -1,0 +1,693 @@
+package com.bugenzhao.mnga
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.bugenzhao.mnga.auth.SessionStore
+import com.bugenzhao.mnga.protos.datamodel.DataModel.AuthInfo
+import com.bugenzhao.mnga.ui.settings.ReadingOptionsStore
+import java.io.IOException
+import java.security.GeneralSecurityException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal data class ForumView(
+    val forum: ForumItem,
+    val topics: List<TopicItem> = emptyList(),
+    val subforums: List<ForumItem> = emptyList(),
+    val page: Int = 0,
+    val pages: Int = 1,
+    val loading: Boolean = false,
+    val error: String? = null,
+    val retryRefresh: Boolean = true,
+)
+
+internal data class ThreadView(
+    val topic: TopicItem,
+    val posts: List<PostItem> = emptyList(),
+    val page: Int = 1,
+    val pages: Int = 1,
+    val cached: Boolean = false,
+    val loading: Boolean = false,
+    val error: String? = null,
+)
+
+internal enum class ExtraPage { Appearance, Reading, Favorites, History, Search }
+
+internal data class Rows<T>(
+    val values: List<T> = emptyList(),
+    val loading: Boolean = false,
+    val loaded: Boolean = false,
+    val error: String? = null,
+)
+
+internal data class PersonView(
+    val id: String, val profile: NgaProfile? = null, val loading: Boolean = true, val error: String? = null,
+)
+internal data class ConversationView(
+    val id: String, val title: String, val messages: Rows<NgaMessage> = Rows(loading = true),
+)
+
+internal data class ReaderState(
+    val groups: List<ForumGroup> = emptyList(),
+    val homeLoading: Boolean = true,
+    val homeError: String? = null,
+    val forums: List<ForumView> = emptyList(),
+    val thread: ThreadView? = null,
+    val signedIn: Boolean = false,
+    val loginVisible: Boolean = false,
+    val loginChecking: Boolean = false,
+    val loginError: String? = null,
+    val tab: Int = 0,
+    val extra: ExtraPage? = null,
+    val hot: Rows<TopicItem> = Rows(),
+    val alerts: Rows<NoticeItem> = Rows(),
+    val conversations: Rows<NgaConversation> = Rows(),
+    val conversation: ConversationView? = null,
+    val myProfile: NgaProfile? = null,
+    val person: PersonView? = null,
+    val topicMedia: Map<String, TopicItem> = emptyMap(),
+    val favoriteForums: Rows<ForumItem> = Rows(),
+    val recentForums: List<ForumItem> = emptyList(),
+    val favorites: Rows<TopicItem> = Rows(),
+    val history: Rows<TopicItem> = Rows(),
+    val searchForums: Rows<ForumItem> = Rows(),
+    val searchTopics: Rows<TopicItem> = Rows(),
+    val query: String = "",
+    val busyAction: Boolean = false,
+    val message: String? = null,
+    val replying: Boolean = false,
+    val draft: String = "",
+    val replyError: String? = null,
+)
+
+internal class ReaderViewModel(application: Application) : AndroidViewModel(application) {
+    private val repo = NgaRepository(application)
+    private val store = SessionStore(application)
+    val reading = ReadingOptionsStore(application)
+    private val visits = application.getSharedPreferences("recent-forums", 0)
+    private val mutable = MutableStateFlow(ReaderState(recentForums = restoreRecentForums()))
+    val state = mutable.asStateFlow()
+
+    private var initialized = false
+    private var homeJob: Job? = null
+    private var forumJob: Job? = null
+    private var threadJob: Job? = null
+    private var authJob: Job? = null
+    private var hotJob: Job? = null
+    private var noticesJob: Job? = null
+    private var boardsJob: Job? = null
+    private var collectionJob: Job? = null
+    private var historyJob: Job? = null
+    private var searchJob: Job? = null
+    private var meJob: Job? = null
+    private var personJob: Job? = null
+    private var conversationsJob: Job? = null
+    private var conversationJob: Job? = null
+    private var enrichJob: Job? = null
+    private var visibleMedia: Pair<List<String>, Boolean>? = null
+
+    init {
+        loadHome()
+    }
+
+    fun loadHome() {
+        if (homeJob?.isActive == true) return
+        homeJob = viewModelScope.launch {
+            mutable.update { it.copy(homeLoading = true, homeError = null) }
+            try {
+                if (!initialized) {
+                    val saved = withContext(Dispatchers.IO) {
+                        try {
+                            store.restore()
+                        } catch (_: GeneralSecurityException) {
+                            AuthInfo.getDefaultInstance()
+                        } catch (_: IOException) {
+                            AuthInfo.getDefaultInstance()
+                        }
+                    }
+                    repo.initialize(saved)
+                    initialized = true
+                    mutable.update {
+                        it.copy(signedIn = saved.uid.isNotEmpty() && saved.token.isNotEmpty())
+                    }
+                }
+                val groups = repo.groups()
+                update { it.copy(groups = groups, homeLoading = false) }
+                if (state.value.signedIn) {
+                    refreshFavoriteForums()
+                    if (state.value.tab == 3) loadCurrentProfile()
+                }
+                when (state.value.tab) {
+                    1 -> loadHot()
+                    2 -> loadNotices()
+                }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                update { it.copy(homeLoading = false, homeError = message(failure)) }
+            } catch (_: LinkageError) {
+                update { it.copy(homeLoading = false, homeError = "当前设备无法加载 NGA 核心。") }
+            }
+        }
+    }
+
+    fun openForum(forum: ForumItem) {
+        if (mutable.value.forums.lastOrNull()?.forum?.key == forum.key) return
+        stopEnriching()
+        forumJob?.cancel()
+        val recent = (listOf(forum) + state.value.recentForums).distinctBy(ForumItem::key).take(20)
+        saveRecentForums(recent)
+        update { it.copy(forums = it.forums + ForumView(forum), thread = null, recentForums = recent) }
+        loadTopics(refresh = true)
+    }
+
+    fun refreshTopics() {
+        loadTopics(refresh = true)
+    }
+
+    fun appendTopics() {
+        loadTopics(refresh = false)
+    }
+
+    fun retryTopics() {
+        mutable.value.forums.lastOrNull()?.let { loadTopics(refresh = it.retryRefresh) }
+    }
+
+    private fun loadTopics(refresh: Boolean) {
+        val view = mutable.value.forums.lastOrNull() ?: return
+        if (!initialized || view.loading || view.page >= view.pages && !refresh) return
+        val page = if (refresh) 1 else view.page + 1
+        val key = view.forum.key
+        replaceCurrentForum(key) { it.copy(loading = true, error = null, retryRefresh = refresh) }
+        forumJob = viewModelScope.launch {
+            try {
+                val next = repo.topics(view.forum, page)
+                replaceCurrentForum(key) { current ->
+                    val existing = if (refresh) emptyList() else current.topics
+                    current.copy(
+                        topics = (existing + next.items).distinctBy(TopicItem::id),
+                        subforums = if (refresh) next.subforums.filter { it.key != key } else current.subforums,
+                        page = page,
+                        pages = next.pages,
+                        loading = false,
+                    )
+                }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                replaceCurrentForum(key) { it.copy(loading = false, error = message(failure)) }
+                handleExpired(failure)
+            }
+        }
+    }
+
+    fun openTopic(topic: TopicItem) {
+        stopEnriching()
+        topic.destination?.let {
+            openForum(it)
+            return
+        }
+        threadJob?.cancel()
+        update { it.copy(thread = ThreadView(topic), replying = false, draft = "", replyError = null) }
+        readPage(1)
+    }
+
+    fun readPage(page: Int) {
+        val view = mutable.value.thread ?: return
+        if (view.loading || page !in 1..view.pages) return
+        update {
+            it.copy(thread = view.copy(page = page, posts = emptyList(), cached = false, loading = true, error = null))
+        }
+        threadJob = viewModelScope.launch {
+            try {
+                val next = repo.thread(view.topic, page, reading.value.preferWeb)
+                replaceThread(view.topic.id) {
+                    val actual = next.topic
+                    val topic = if (actual != null) it.topic.copy(
+                        title = actual.title, author = actual.author, replies = actual.replies,
+                        forumName = actual.forumName.ifBlank { it.topic.forumName },
+                    ) else it.topic
+                    it.copy(topic = topic, posts = next.posts, page = minOf(it.page, next.pages), pages = next.pages,
+                        cached = next.cached, loading = false)
+                }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                replaceThread(view.topic.id) { it.copy(loading = false, error = message(failure)) }
+                handleExpired(failure)
+            }
+        }
+    }
+
+    fun showLogin() {
+        if (initialized && !mutable.value.signedIn) {
+            update { it.copy(loginVisible = true, loginError = null) }
+        }
+    }
+
+    fun cancelLogin() {
+        if (!mutable.value.loginChecking) update { it.copy(loginVisible = false, loginError = null) }
+    }
+
+    fun receiveSession(candidate: AuthInfo) {
+        if (authJob?.isActive == true || !mutable.value.loginVisible) return
+        update { it.copy(loginChecking = true, loginError = null) }
+        authJob = viewModelScope.launch {
+            try {
+                repo.validateNewSession(candidate) { store.save(candidate) }
+                update { it.copy(signedIn = true, loginVisible = false, loginChecking = false) }
+                refreshFavoriteForums()
+                if (state.value.tab == 3) loadCurrentProfile()
+                if (state.value.tab == 1) loadHot(force = true)
+                if (state.value.tab == 2) loadNotices(force = true)
+                if (state.value.extra == ExtraPage.Favorites) loadFavorites(force = true)
+                val thread = mutable.value.thread
+                when {
+                    thread != null -> readPage(thread.page)
+                    mutable.value.forums.isNotEmpty() -> refreshTopics()
+                    else -> loadHome()
+                }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                update { it.copy(loginChecking = false, loginError = message(failure)) }
+            }
+        }
+    }
+
+    fun signOut() {
+        clearSession(openLogin = false)
+    }
+
+    private fun handleExpired(failure: Exception) {
+        if (failure is NgaError && failure.signedOut && mutable.value.signedIn) {
+            clearSession(openLogin = true)
+        }
+    }
+
+    private fun clearSession(openLogin: Boolean) {
+        if (authJob?.isActive == true) return
+        forumJob?.cancel()
+        threadJob?.cancel()
+        stopEnriching()
+        for (job in listOf(hotJob, noticesJob, boardsJob, collectionJob, historyJob, searchJob,
+            meJob, personJob, conversationsJob, conversationJob)) job?.cancel()
+        update {
+            it.copy(
+                hot = Rows(), alerts = Rows(), favoriteForums = Rows(), favorites = Rows(),
+                myProfile = null, person = null, conversations = Rows(), conversation = null, topicMedia = emptyMap(),
+                history = Rows(), searchForums = Rows(), searchTopics = Rows(), recentForums = emptyList(),
+                forums = it.forums.map { view -> ForumView(view.forum) },
+                thread = null,
+                replying = false, draft = "", replyError = null,
+                loginChecking = true,
+                signedIn = false,
+                loginVisible = openLogin,
+                loginError = null,
+            )
+        }
+        saveRecentForums(emptyList())
+        authJob = viewModelScope.launch {
+            try {
+                repo.signOut { store.clear() }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                update { it.copy(loginVisible = true, loginError = "未能完成会话清理，请重启后再试。") }
+            } finally {
+                update { it.copy(loginChecking = false) }
+            }
+        }
+    }
+
+    fun goBack() {
+        val snapshot = mutable.value
+        when {
+            snapshot.loginVisible -> cancelLogin()
+            snapshot.person != null -> {
+                personJob?.cancel()
+                update { it.copy(person = null) }
+            }
+            snapshot.conversation != null -> {
+                conversationJob?.cancel()
+                update { it.copy(conversation = null) }
+            }
+            snapshot.replying -> dismissReply()
+            snapshot.thread != null -> {
+                threadJob?.cancel()
+                update { it.copy(thread = null) }
+            }
+            snapshot.forums.isNotEmpty() -> {
+                stopEnriching()
+                forumJob?.cancel()
+                update { current ->
+                    val forums = current.forums.dropLast(1)
+                    current.copy(forums = forums.map { it.copy(loading = false) })
+                }
+                if (mutable.value.forums.lastOrNull()?.page == 0) refreshTopics()
+            }
+            snapshot.extra != null -> update { it.copy(extra = null) }
+            snapshot.tab != 0 -> selectTab(0)
+        }
+    }
+
+    fun selectTab(tab: Int) {
+        stopEnriching()
+        update { it.copy(tab = tab, extra = null) }
+        when (tab) {
+            1 -> loadHot()
+            2 -> loadNotices()
+            3 -> loadCurrentProfile()
+        }
+    }
+
+    fun openExtra(page: ExtraPage) {
+        stopEnriching()
+        update { it.copy(extra = page) }
+        when (page) {
+            ExtraPage.Favorites -> loadFavorites()
+            ExtraPage.History -> loadHistory(force = true)
+            else -> Unit
+        }
+    }
+
+    fun loadHot(force: Boolean = false) {
+        if (!initialized || !state.value.signedIn || hotJob?.isActive == true || (!force && state.value.hot.loaded)) return
+        hotJob = fetchRows({ it.hot }, { state, rows -> state.copy(hot = rows) }, repo::hotTopics)
+    }
+
+    fun loadNotices(force: Boolean = false) {
+        if (!state.value.signedIn || noticesJob?.isActive == true || (!force && state.value.alerts.loaded)) return
+        noticesJob = fetchRows({ it.alerts }, { state, rows -> state.copy(alerts = rows) }, repo::notifications)
+    }
+
+    private fun refreshFavoriteForums() {
+        if (!state.value.signedIn || boardsJob?.isActive == true) return
+        boardsJob = fetchRows({ it.favoriteForums }, { state, rows -> state.copy(favoriteForums = rows) }, repo::favoriteForums)
+    }
+
+    fun loadFavorites(force: Boolean = false) {
+        if (!state.value.signedIn || collectionJob?.isActive == true || (!force && state.value.favorites.loaded)) return
+        collectionJob = fetchRows({ it.favorites }, { state, rows -> state.copy(favorites = rows) }, repo::favoriteTopics)
+    }
+
+    fun loadHistory(force: Boolean = false) {
+        if (!initialized || historyJob?.isActive == true || (!force && state.value.history.loaded)) return
+        historyJob = fetchRows({ it.history }, { state, rows -> state.copy(history = rows) }, repo::history)
+    }
+
+    fun setQuery(query: String) = update { it.copy(query = query.take(80)) }
+
+    fun search() {
+        val query = state.value.query.trim()
+        if (query.isEmpty() || !initialized) return
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            update { it.copy(searchForums = Rows(loading = true), searchTopics = Rows(loading = true)) }
+            try {
+                val forums = repo.searchForums(query)
+                update { it.copy(searchForums = Rows(forums, loaded = true)) }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                update { it.copy(searchForums = Rows(error = message(failure), loaded = true)) }
+            }
+            try {
+                val topics = repo.searchTopics(query)
+                update { it.copy(searchTopics = Rows(topics, loaded = true)) }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                update { it.copy(searchTopics = Rows(error = message(failure), loaded = true)) }
+            }
+        }
+    }
+
+    fun toggleForum(forum: ForumItem) {
+        if (!state.value.signedIn) { showLogin(); return }
+        if (state.value.busyAction) return
+        val add = state.value.favoriteForums.values.none { it.key == forum.key }
+        runAction(if (add) "已收藏版面" else "已取消收藏版面") {
+            repo.setFavoriteForum(forum, add)
+            update { s ->
+                val items = s.favoriteForums.values.filterNot { it.key == forum.key }
+                s.copy(favoriteForums = s.favoriteForums.copy(values = if (add) listOf(forum) + items else items))
+            }
+        }
+    }
+
+    fun toggleTopic(topic: TopicItem) {
+        if (!state.value.signedIn) { showLogin(); return }
+        if (state.value.busyAction) return
+        val add = !(state.value.thread?.topic?.favored ?: topic.favored)
+        runAction(if (add) "已收藏帖子" else "已取消收藏帖子") {
+            repo.setFavoriteTopic(topic, add)
+            replaceThread(topic.id) { it.copy(topic = it.topic.copy(favored = add)) }
+            update { it.copy(favorites = Rows()) }
+        }
+    }
+
+    fun openNotice(notice: NoticeItem) {
+        val id = notice.topicId
+        if (!notice.read) {
+            viewModelScope.launch {
+                try {
+                    repo.markNoticeRead(notice.id)
+                    update { s -> s.copy(alerts = s.alerts.copy(values = s.alerts.values.map {
+                        if (it.id == notice.id) it.copy(read = true) else it
+                    })) }
+                } catch (failure: Exception) {
+                    if (failure is CancellationException) throw failure
+                }
+            }
+        }
+        notice.conversationId?.let {
+            openConversation(NgaConversation(it, notice.title, notice.summary))
+            return
+        }
+        if (id == null) return
+        threadJob?.cancel()
+        val page = notice.page.coerceAtLeast(1)
+        val topic = TopicItem(id = id, title = notice.title, author = "", replies = 0)
+        update { it.copy(thread = ThreadView(topic, page = page, pages = page)) }
+        readPage(page)
+    }
+
+    fun loadConversations(force: Boolean = false) {
+        if (!state.value.signedIn || conversationsJob?.isActive == true ||
+            (!force && state.value.conversations.loaded)) return
+        conversationsJob = fetchRows({ it.conversations }, { state, rows -> state.copy(conversations = rows) }, repo::conversations)
+    }
+
+    fun openConversation(conversation: NgaConversation) {
+        conversationJob?.cancel()
+        update { it.copy(conversation = ConversationView(conversation.id, conversation.title)) }
+        conversationJob = viewModelScope.launch {
+            try {
+                val messages = repo.conversation(conversation.id)
+                updateConversation(conversation.id, Rows(messages, loaded = true))
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                updateConversation(conversation.id, Rows(error = message(failure), loaded = true))
+            }
+        }
+    }
+
+    private fun updateConversation(id: String, messages: Rows<NgaMessage>) = update { s ->
+        val route = s.conversation
+        if (route?.id == id) s.copy(conversation = route.copy(messages = messages)) else s
+    }
+
+    private fun loadCurrentProfile() {
+        if (!state.value.signedIn || state.value.myProfile != null || meJob?.isActive == true) return
+        meJob = viewModelScope.launch {
+            try {
+                val me = repo.currentProfile()
+                if (state.value.signedIn) update { it.copy(myProfile = me) }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+            }
+        }
+    }
+
+    fun openMyProfile() {
+        if (!state.value.signedIn) { showLogin(); return }
+        state.value.myProfile?.let { openPerson(it.id); return }
+        personJob?.cancel()
+        stopEnriching()
+        update { it.copy(person = PersonView("")) }
+        personJob = viewModelScope.launch {
+            try {
+                val me = repo.currentProfile()
+                update {
+                    if (it.person?.id == "") it.copy(myProfile = me,
+                        person = PersonView(me?.id.orEmpty(), me, false, if (me == null) "暂无账号资料" else null))
+                    else it
+                }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                update { if (it.person?.id == "") it.copy(person = PersonView("", loading = false, error = message(failure))) else it }
+            }
+        }
+    }
+
+    fun openPerson(id: String) {
+        if (id.isBlank()) return
+        stopEnriching()
+        personJob?.cancel()
+        val own = state.value.myProfile?.takeIf { it.id == id }
+        update { it.copy(person = PersonView(id, own, loading = own == null)) }
+        if (own != null) return
+        personJob = viewModelScope.launch {
+            try {
+                val profile = repo.profile(id)
+                update {
+                    if (it.person?.id == id) it.copy(person = PersonView(id, profile, false,
+                        if (profile == null) "暂无公开资料" else null)) else it
+                }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                update { if (it.person?.id == id) it.copy(person = PersonView(id, loading = false, error = message(failure))) else it }
+            }
+        }
+    }
+
+    fun enrichVisible(topics: List<TopicItem>) {
+        if (!initialized || !state.value.signedIn || topics.isEmpty() || state.value.thread != null ||
+            state.value.person != null || state.value.loginVisible) return
+        val showPreviews = reading.value.previewImages && reading.value.showImages
+        val visible = topics.filter { it.destination == null }.distinctBy(TopicItem::id).take(5)
+        val key = visible.map(TopicItem::id) to showPreviews
+        if (key == visibleMedia) return
+        enrichJob?.cancel()
+        visibleMedia = key
+        enrichJob = viewModelScope.launch {
+            delay(320)
+            for ((index, item) in visible.withIndex()) {
+                try {
+                    val enriched = repo.enrichTopic(item, includeImages = showPreviews && index < 2)
+                    update { current ->
+                        val saved = current.topicMedia.toMutableMap()
+                        val old = saved.remove(item.id)
+                        saved[item.id] = enriched.copy(
+                            authorAvatar = enriched.authorAvatar.ifBlank { old?.authorAvatar.orEmpty() },
+                            previewImages = enriched.previewImages.ifEmpty { old?.previewImages.orEmpty() },
+                        )
+                        if (saved.size > 160) saved.remove(saved.keys.first())
+                        current.copy(topicMedia = saved)
+                    }
+                } catch (failure: Exception) {
+                    if (failure is CancellationException) throw failure
+                }
+                delay(80)
+            }
+        }
+    }
+
+    private fun stopEnriching() {
+        enrichJob?.cancel()
+        visibleMedia = null
+    }
+
+    fun beginReply() {
+        if (!state.value.signedIn) { showLogin(); return }
+        if (state.value.thread != null) update { it.copy(replying = true, replyError = null) }
+    }
+
+    fun changeDraft(draft: String) = update { it.copy(draft = draft.take(12_000)) }
+    fun dismissReply() {
+        if (!state.value.busyAction) update { it.copy(replying = false, replyError = null) }
+    }
+
+    fun sendReply() {
+        val thread = state.value.thread ?: return
+        val draft = state.value.draft.trim()
+        if (draft.isEmpty() || state.value.busyAction || !state.value.replying) return
+        update { it.copy(busyAction = true, replyError = null) }
+        viewModelScope.launch {
+            try {
+                repo.reply(thread.topic, draft)
+                update { it.copy(replying = false, draft = "", message = "回复已发送") }
+                readPage(thread.page)
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                update { it.copy(replyError = message(failure)) }
+            } finally {
+                update { it.copy(busyAction = false) }
+            }
+        }
+    }
+
+    fun clearReadingCache() {
+        if (!initialized || state.value.busyAction) return
+        runAction("阅读缓存已清理") {
+            repo.clearReadingCache()
+            update { it.copy(history = Rows()) }
+        }
+    }
+
+    fun clearMessage() = update { it.copy(message = null) }
+
+    private fun runAction(success: String, block: suspend () -> Unit) {
+        update { it.copy(busyAction = true) }
+        viewModelScope.launch {
+            try {
+                block()
+                update { it.copy(message = success) }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                update { it.copy(message = message(failure)) }
+            } finally {
+                update { it.copy(busyAction = false) }
+            }
+        }
+    }
+
+    private fun <T> fetchRows(
+        read: (ReaderState) -> Rows<T>,
+        write: (ReaderState, Rows<T>) -> ReaderState,
+        fetch: suspend () -> List<T>,
+    ) = viewModelScope.launch {
+        update { write(it, read(it).copy(loading = true, error = null)) }
+        try {
+            val result = fetch()
+            update { write(it, Rows(values = result, loaded = true)) }
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            update { write(it, read(it).copy(loading = false, loaded = true, error = message(failure))) }
+            handleExpired(failure)
+        }
+    }
+
+    private fun restoreRecentForums(): List<ForumItem> = runCatching {
+        val stored = JSONArray(visits.getString("forums", "[]"))
+        List(stored.length().coerceAtMost(20)) { index ->
+            val item = stored.getJSONObject(index)
+            ForumItem(item.getString("key"), item.getString("name"), item.optString("icon"))
+        }
+    }.getOrDefault(emptyList())
+
+    private fun saveRecentForums(items: List<ForumItem>) {
+        val stored = JSONArray()
+        for (item in items) stored.put(JSONObject()
+            .put("key", item.key).put("name", item.name).put("icon", item.iconUrl))
+        visits.edit().putString("forums", stored.toString()).apply()
+    }
+
+    private fun replaceCurrentForum(key: String, change: (ForumView) -> ForumView) = update {
+        val current = it.forums.lastOrNull()
+        if (current?.forum?.key == key) it.copy(forums = it.forums.dropLast(1) + change(current)) else it
+    }
+
+    private fun replaceThread(id: String, change: (ThreadView) -> ThreadView) = update {
+        val current = it.thread
+        if (current?.topic?.id == id) it.copy(thread = change(current)) else it
+    }
+
+    private fun update(change: (ReaderState) -> ReaderState) = mutable.update(change)
+}
+
+private fun message(failure: Exception): String = (failure as? NgaError)?.message ?: "读取失败，请重试。"

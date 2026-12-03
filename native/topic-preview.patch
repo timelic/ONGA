@@ -1,0 +1,26 @@
+diff --git a/logic/service/src/topic.rs b/logic/service/src/topic.rs
+index 92be61a..7be1a69 100644
+--- a/logic/service/src/topic.rs
++++ b/logic/service/src/topic.rs
+@@ -596,6 +596,9 @@ pub async fn get_topic_details(
+     }
+ 
+     let save_history = |response: &TopicDetailsResponse| {
++        if request.get_preview_only() {
++            return;
++        }
+         insert_topic_history(response.get_topic().to_owned()); // save history
+         if let Some(key) = key.as_ref() {
+             let _ = CACHE.insert_msg(key, response);
+diff --git a/protos/Service.proto b/protos/Service.proto
+index 49d449a..d1e0581 100644
+--- a/protos/Service.proto
++++ b/protos/Service.proto
+@@ -168,6 +168,7 @@ message TopicDetailsRequest {
+   uint32 page = 2;
+   bool local_cache = 6; // Whether to only request cached version of the topic.
+   WebApiStrategy web_api_strategy = 8; // Whether or in what circumstances to use web API.
++  bool preview_only = 9; // Do not save viewing history or topic detail cache.
+ }
+ message TopicDetailsResponse {
+   Topic topic = 1;

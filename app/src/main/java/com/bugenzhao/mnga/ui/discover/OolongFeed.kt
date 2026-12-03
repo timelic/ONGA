@@ -2,6 +2,7 @@ package com.bugenzhao.mnga.ui.discover
 
 // Adapted from Oolong at caaa39ef: ui/components/FeedCard.kt, ui/designsystem/Headers.kt,
 // ui/main/explore/personalized/PersonalizedPage.kt, and ui/forum/{ForumChrome,ForumThreadList}.kt.
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -9,8 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -38,6 +37,9 @@ import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
@@ -45,7 +47,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -54,16 +58,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import com.bugenzhao.mnga.ui.avatar.NgaAvatar
 import com.bugenzhao.mnga.ForumItem
 import com.bugenzhao.mnga.TopicItem
 import com.bugenzhao.mnga.ui.chrome.oolongPageScroll
 import com.bugenzhao.mnga.ui.settings.LocalOolongColors
+import java.io.IOException
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import oolong.core.designsystem.theme.Corners
+import oolong.core.designsystem.theme.LocalReduceMotion
+import oolong.core.designsystem.theme.Motion
 import oolong.core.designsystem.theme.PressFeedback
 import oolong.core.designsystem.theme.pressScale
 
@@ -117,25 +129,35 @@ fun OolongForum(
     onRetry: () -> Unit = onRefresh,
     onVisibleTopics: ((List<TopicItem>) -> Unit)? = null,
     onAuthor: ((String) -> Unit)? = null,
+    loadingMore: Boolean = false,
 ) {
+    val fetchNextPage by rememberUpdatedState(onLoadMore)
+    val endKeys = topics.takeLast(3).map(TopicItem::feedKey).toSet()
+    LaunchedEffect(scroll, forum.key, endKeys, hasMore, loading, error) {
+        if (hasMore && !loading && error == null && endKeys.isNotEmpty()) {
+            snapshotFlow {
+                scroll.layoutInfo.visibleItemsInfo.any { item ->
+                    (item.key as? String)?.let(endKeys::contains) == true
+                }
+            }.first { it }
+            fetchNextPage()
+        }
+    }
+
     FeedSurface(
         items = topics,
-        loading = loading,
+        loading = loading && !loadingMore,
         onRefresh = onRefresh,
         scroll = scroll,
         padding = padding,
         header = {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                DiscoverAvatar(forum.iconUrl, forum.name, 56.dp)
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    forum.name, fontSize = 25.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-                )
-                if (!signedIn) TextButton(onClick = onSignIn) { Text("登录") }
+            if (!signedIn) {
+                TextButton(
+                    onClick = onSignIn,
+                    modifier = Modifier.padding(start = 8.dp).semantics {
+                        contentDescription = "登录后查看 ${forum.name}"
+                    },
+                ) { Text("登录") }
             }
             if (subforums.isNotEmpty()) {
                 LazyRow(
@@ -156,12 +178,7 @@ fun OolongForum(
         footer = {
             when {
                 topics.isEmpty() || error != null -> DiscoverState(loading, error, "暂无主题", onRetry)
-                loading -> DiscoverState(true, null, "", onRetry)
-                hasMore -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    TextButton(onClick = onLoadMore, modifier = Modifier.padding(vertical = 4.dp)) {
-                        Text("加载更多")
-                    }
-                }
+                loadingMore -> DiscoverState(true, null, "", onRetry)
             }
         },
         showForum = false,
@@ -225,21 +242,21 @@ private fun FeedCard(topic: TopicItem, showForum: Boolean, onClick: () -> Unit, 
             UserHeader(
                 name = topic.author,
                 avatar = topic.authorAvatar,
+                userId = topic.authorId,
+                topicId = topic.id,
                 time = topic.publishedAt,
                 onClick = onAuthor,
             )
         },
         content = {
-            ThreadContent(title = topic.title, abstractText = topic.summary, tags = topic.tags)
-            ThreadPhotos(topic.previewImages)
+            Column {
+                ThreadContent(title = topic.title, abstractText = topic.summary)
+                ThreadPhotos(topic.previewImages)
+            }
         },
         action = {
             FeedCardActions(
-                forum = {
-                    if (showForum && topic.forumName.isNotBlank()) {
-                        ForumInfoChip(topic.forumName)
-                    }
-                },
+                forum = { ThreadBadges(topic.forumName.takeIf { showForum }, topic.tags) },
             ) {
                 ActionBtn(
                     icon = {
@@ -291,10 +308,12 @@ private fun Card(
 }
 
 @Composable
-private fun UserHeader(name: String, avatar: String, time: Long, onClick: (() -> Unit)?) {
+private fun UserHeader(
+    name: String, avatar: String, userId: String, topicId: String, time: Long, onClick: (() -> Unit)?,
+) {
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         if (onClick == null) {
-            DiscoverAvatar(avatar, name, 32.dp)
+            NgaAvatar(avatar, name, userId, Modifier.size(32.dp), anonymousScope = topicId)
         } else {
             val press = remember { MutableInteractionSource() }
             Box(
@@ -307,7 +326,7 @@ private fun UserHeader(name: String, avatar: String, time: Long, onClick: (() ->
                         onClick = onClick,
                     ),
             ) {
-                DiscoverAvatar(avatar, name, 32.dp)
+                NgaAvatar(avatar, name, userId, Modifier.size(32.dp), anonymousScope = topicId)
             }
         }
         Spacer(Modifier.width(8.dp))
@@ -328,9 +347,8 @@ private fun UserHeader(name: String, avatar: String, time: Long, onClick: (() ->
 }
 
 @Composable
-private fun ThreadContent(title: String, abstractText: String, tags: List<String>) {
+private fun ThreadContent(title: String, abstractText: String) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        ThreadTags(tags)
         if (title.isNotBlank()) {
             Text(
                 title, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -346,28 +364,31 @@ private fun ThreadContent(title: String, abstractText: String, tags: List<String
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ThreadTags(tags: List<String>) {
-    val visible = remember(tags) { tags.map(String::trim).filter(String::isNotEmpty).distinct().take(4) }
-    if (visible.isEmpty()) return
+private fun ThreadBadges(board: String?, tags: List<String>) {
+    val visible = remember(board, tags) {
+        tags.map(String::trim).filter { it.isNotEmpty() && it != board }.distinct().take(4)
+    }
+    if (board.isNullOrBlank() && visible.isEmpty()) return
     val colors = LocalOolongColors.current
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        for (tag in visible) {
-            Text(
-                tag,
-                color = colors.accent,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 180.dp)
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (!board.isNullOrBlank()) item(key = "board") { ForumInfoChip(board) }
+        items(visible, key = { "tag-$it" }) { tag ->
+            Box(
+                modifier = Modifier.heightIn(min = 28.dp).widthIn(max = 160.dp)
                     .background(colors.accent.copy(alpha = 0.11f), Corners.full)
                     .padding(horizontal = 8.dp, vertical = 2.dp),
-            )
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    tag,
+                    color = colors.accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -375,28 +396,36 @@ private fun ThreadTags(tags: List<String>) {
 @Composable
 private fun ThreadPhotos(images: List<String>) {
     val photos = remember(images) { images.filter(String::isNotBlank).distinct() }
-    if (photos.isEmpty()) return
-    if (photos.size == 1) {
-        // NGA list previews currently provide URLs only. Reserve the space before decoding.
-        ThreadPhoto(
-            photos[0], 0,
-            Modifier.fillMaxWidth().heightIn(max = 220.dp).aspectRatio(16f / 9),
-        )
-    } else {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            val shown = photos.take(3)
-            shown.forEachIndexed { index, photo ->
-                Box(Modifier.weight(1f).aspectRatio(1f)) {
-                    ThreadPhoto(photo, index, Modifier.matchParentSize())
-                    if (index == shown.lastIndex && photos.size > shown.size) {
-                        Text(
-                            "+${photos.size - shown.size}",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
-                                .background(Color.Black.copy(alpha = 0.58f), Corners.full)
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
+    val reduceMotion = LocalReduceMotion.current
+    // Keep decoded image dimensions out of list measurements. The outer size settles when
+    // the detail lookup fills in the URLs, and Coil fades just the image within its reserved tile.
+    val resize = if (reduceMotion) Modifier else Modifier.animateContentSize(Motion.settle())
+    Box(Modifier.fillMaxWidth().then(resize)) {
+        if (photos.isEmpty()) return@Box
+        Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            when {
+                photos.size == 1 -> ThreadPhoto(
+                    photos[0], 0,
+                    Modifier.fillMaxWidth().heightIn(max = 220.dp).aspectRatio(16f / 9),
+                )
+                photos.size > 1 -> {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val shown = photos.take(3)
+                        shown.forEachIndexed { index, photo ->
+                            Box(Modifier.weight(1f).aspectRatio(1f)) {
+                                ThreadPhoto(photo, index, Modifier.matchParentSize())
+                                if (index == shown.lastIndex && photos.size > shown.size) {
+                                    Text(
+                                        "+${photos.size - shown.size}",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                                            .background(Color.Black.copy(alpha = 0.58f), Corners.full)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -406,12 +435,53 @@ private fun ThreadPhotos(images: List<String>) {
 
 @Composable
 private fun ThreadPhoto(url: String, index: Int, modifier: Modifier) {
-    AsyncImage(
-        model = url,
-        contentDescription = "帖子预览图 ${index + 1}",
-        modifier = modifier.clip(Corners.sm).background(LocalOolongColors.current.inset),
-        contentScale = ContentScale.Crop,
-    )
+    // Oolong's Images.kt uses the same flat fill while a correctly sized tile loads.
+    val colors = LocalOolongColors.current
+    val context = LocalContext.current
+    val reduceMotion = LocalReduceMotion.current
+    var attempt by remember(url) { mutableIntStateOf(0) }
+    var failure by remember(url) { mutableStateOf<Throwable?>(null) }
+    val request = remember(context, url, reduceMotion, attempt) {
+        ImageRequest.Builder(context).data(url).crossfade(!reduceMotion).apply {
+            if (attempt > 0) diskCachePolicy(CachePolicy.WRITE_ONLY)
+        }.build()
+    }
+    LaunchedEffect(attempt, failure) {
+        if (attempt == 0 && failure is IOException) {
+            delay(1_200)
+            attempt++
+        }
+    }
+    val placeholder = remember(colors.inset) { ColorPainter(colors.inset) }
+    Box(modifier.clip(Corners.sm).background(colors.inset), contentAlignment = Alignment.Center) {
+        AsyncImage(
+            model = request,
+            contentDescription = "帖子预览图 ${index + 1}",
+            modifier = Modifier.matchParentSize(),
+            placeholder = placeholder,
+            error = placeholder,
+            contentScale = ContentScale.Crop,
+            onLoading = { failure = null },
+            onSuccess = { failure = null },
+            onError = { failure = it.result.throwable },
+        )
+        if (failure != null) {
+            Box(
+                Modifier.fillMaxSize().clickable(
+                    role = Role.Button,
+                    onClickLabel = "重试预览图",
+                ) { attempt++ },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    DiscoverIcons.Image,
+                    contentDescription = "预览图加载失败",
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -467,7 +537,6 @@ private val dateFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
 
 private fun TopicItem.feedKey(): String = "topic-$id"
 
-@OptIn(FlowPreview::class)
 @Composable
 private fun ObserveVisibleTopics(
     scroll: LazyListState,
@@ -475,14 +544,21 @@ private fun ObserveVisibleTopics(
     onVisibleTopics: (List<TopicItem>) -> Unit,
 ) {
     val topicsByKey by rememberUpdatedState(remember(items) { items.associateBy(TopicItem::feedKey) })
+    val order by rememberUpdatedState(remember(items) { items.map(TopicItem::feedKey) })
+    val positions by rememberUpdatedState(remember(items) { items.mapIndexed { index, item -> item.feedKey() to index }.toMap() })
     val callback by rememberUpdatedState(onVisibleTopics)
     LaunchedEffect(scroll) {
         snapshotFlow {
             scroll.layoutInfo.visibleItemsInfo.mapNotNull { item ->
                 (item.key as? String)?.takeIf { it.startsWith("topic-") }
             }
-        }.debounce(200).collect { keys ->
-            val visible = keys.mapNotNull(topicsByKey::get)
+        }.collectLatest { keys ->
+            if (keys.isEmpty()) {
+                callback(emptyList())
+                return@collectLatest
+            }
+            val after = keys.lastOrNull()?.let(positions::get)?.plus(1) ?: return@collectLatest
+            val visible = (keys + order.subList(after, (after + 2).coerceAtMost(order.size))).mapNotNull(topicsByKey::get)
             if (visible.isNotEmpty()) callback(visible)
         }
     }

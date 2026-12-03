@@ -22,7 +22,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
-import com.bugenzhao.mnga.protos.datamodel.DataModel.AuthInfo
 
 /** The official login stays in a native window so WebView owns its rendering surface. */
 class NgaLoginActivity : Activity() {
@@ -172,8 +171,7 @@ class NgaLoginActivity : Activity() {
         val uid = values["ngaPassportUid"].orEmpty()
         val token = values["ngaPassportCid"].orEmpty()
         if (!uid.matches(UID) || token.isEmpty()) return false
-        val session = AuthInfo.newBuilder().setUid(uid).setToken(token).build()
-        setResult(RESULT_OK, Intent().putExtra(SESSION, session.toByteArray()))
+        setResult(RESULT_OK, Intent().putExtra(SESSION_UID, uid).putExtra(SESSION_TOKEN, token))
         finish()
         return true
     }
@@ -195,7 +193,8 @@ class NgaLoginActivity : Activity() {
     }
 
     companion object {
-        internal const val SESSION = "com.bugenzhao.mnga.auth.SESSION"
+        internal const val SESSION_UID = "com.bugenzhao.mnga.auth.SESSION_UID"
+        internal const val SESSION_TOKEN = "com.bugenzhao.mnga.auth.SESSION_TOKEN"
         private const val ORIGIN = "https://bbs.nga.cn"
         private const val LOGIN_URL = "$ORIGIN/nuke.php?__lib=login&__act=account&login"
         private val UID = Regex("[0-9]{1,24}")

@@ -1,6 +1,8 @@
 package com.bugenzhao.mnga
 
 import android.os.Bundle
+import androidx.emoji2.bundled.BundledEmojiCompatConfig
+import androidx.emoji2.text.EmojiCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -38,6 +40,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bugenzhao.mnga.auth.LoginPanel
@@ -46,10 +49,14 @@ import com.bugenzhao.mnga.ui.discover.OolongForum
 import com.bugenzhao.mnga.ui.discover.OolongHome
 import com.bugenzhao.mnga.ui.discover.OolongHot
 import com.bugenzhao.mnga.ui.reader.OolongThread
+import com.bugenzhao.mnga.ui.search.OolongSearch
 import com.bugenzhao.mnga.ui.settings.AppearanceStore
+import com.bugenzhao.mnga.ui.settings.LocalOolongColors
 import com.bugenzhao.mnga.ui.settings.MngaReadingSettings
 import com.bugenzhao.mnga.ui.settings.OolongAppearance
+import com.bugenzhao.mnga.ui.settings.OolongSettingsHome
 import com.bugenzhao.mnga.ui.settings.OolongTheme
+import com.bugenzhao.mnga.ui.settings.ThemeMode
 import kotlinx.coroutines.delay
 import oolong.core.designsystem.theme.Motion
 
@@ -58,6 +65,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        EmojiCompat.init(BundledEmojiCompatConfig(applicationContext).setUseAfterUpdatableSystemFonts(true))
         val appearance = AppearanceStore(applicationContext)
         enableEdgeToEdge()
         setContent {
@@ -73,12 +81,14 @@ private data class Destination(
     val extra: ExtraPage? = null,
     val forum: ForumView? = null,
     val thread: ThreadView? = null,
+    val searchScope: ForumItem? = null,
+    val searchGeneration: Int? = null,
     val detailId: String = "",
 ) {
     val key: String
         get() = when (section) {
             Section.Main -> "main"
-            Section.Extra -> "extra-$extra"
+            Section.Extra -> searchGeneration?.let { "search-$it" } ?: "extra-$extra"
             Section.Forum -> "forum-${forum?.forum?.key}"
             Section.Thread -> "thread-${thread?.topic?.id}"
             Section.Person -> "person-$detailId"
@@ -97,6 +107,8 @@ private fun Reader(model: ReaderViewModel, appearance: AppearanceStore) {
         state.person != null -> Destination(Section.Person, detailId = state.person!!.id)
         state.conversation != null -> Destination(Section.Conversation, detailId = state.conversation!!.id)
         currentThread != null -> Destination(Section.Thread, thread = currentThread)
+        state.searchVisible -> Destination(Section.Extra, extra = ExtraPage.Search,
+            searchScope = state.searchScope, searchGeneration = state.searchGeneration)
         currentForum != null -> Destination(Section.Forum, forum = currentForum)
         state.extra != null -> Destination(Section.Extra, extra = state.extra)
         else -> Destination(Section.Main)
@@ -105,14 +117,20 @@ private fun Reader(model: ReaderViewModel, appearance: AppearanceStore) {
     var confirmSignOut by rememberSaveable { mutableStateOf(false) }
     var confirmClearCache by rememberSaveable { mutableStateOf(false) }
     val scrollStates = rememberSaveableStateHolder()
+    var latestSearchGeneration by rememberSaveable { mutableStateOf(state.searchGeneration) }
+    LaunchedEffect(state.searchGeneration) {
+        if (latestSearchGeneration != state.searchGeneration) {
+            scrollStates.removeState("search-$latestSearchGeneration")
+            latestSearchGeneration = state.searchGeneration
+        }
+    }
     val reduceMotion = appearance.value.reduceMotion
     val showPreviews = model.reading.value.previewImages && model.reading.value.showImages
     fun media(items: List<TopicItem>): List<TopicItem> = items.map { item ->
-        val enriched = state.topicMedia[item.id]
         item.copy(
-            authorAvatar = enriched?.authorAvatar?.ifBlank { item.authorAvatar } ?: item.authorAvatar,
-            previewImages = if (showPreviews) enriched?.previewImages?.ifEmpty { item.previewImages }
-                ?: item.previewImages else emptyList(),
+            authorAvatar = item.authorAvatar.ifBlank { state.topicAvatars[item.authorId].orEmpty() }
+                .takeUnless { item.anonymousAuthor }.orEmpty(),
+            previewImages = if (showPreviews) item.previewImages else emptyList(),
         )
     }
     Box(Modifier.fillMaxSize()) {
@@ -124,7 +142,11 @@ private fun Reader(model: ReaderViewModel, appearance: AppearanceStore) {
                 if (reduceMotion || targetState.section == Section.Login || initialState.section == Section.Login) {
                     EnterTransition.None togetherWith ExitTransition.None
                 } else {
-                    val forward = targetState.section.ordinal >= initialState.section.ordinal
+                    val forward = when {
+                        targetState.searchScope != null && initialState.section == Section.Forum -> true
+                        initialState.searchScope != null && targetState.section == Section.Forum -> false
+                        else -> targetState.section.ordinal >= initialState.section.ordinal
+                    }
                     val direction = if (forward) SlideDirection.Left else SlideDirection.Right
                     (slideIntoContainer(direction, Motion.page()) { it / 2 } + fadeIn()) togetherWith
                         (slideOutOfContainer(direction, Motion.page()) { it / 3 } + fadeOut())
@@ -135,22 +157,34 @@ private fun Reader(model: ReaderViewModel, appearance: AppearanceStore) {
             scrollStates.SaveableStateProvider(route.key) {
                 when (route.section) {
                     Section.Main -> OolongScaffold(
-                        title = tabTitles[state.tab], tabs = true, selectedTab = state.tab, onTab = model::selectTab,
+                        title = if (state.tab == 3) "" else tabTitles[state.tab], tabs = true, selectedTab = state.tab, onTab = model::selectTab,
                         unreadCount = state.alerts.values.count { !it.read },
+                        sampleContent = state.tab != 2,
                         actions = {
-                            if (state.tab in 0..1) IconButton(onClick = { model.openExtra(ExtraPage.Search) }) {
+                            if (state.tab in 0..1) IconButton(onClick = { model.openSearch() }) {
                                 Icon(Icons.Default.Search, "搜索")
                             }
                             if (state.tab == 1 || state.tab == 2) IconButton(onClick = {
                                 if (state.tab == 1) model.loadHot(force = true) else model.loadNotices(force = true)
                             }) { Icon(Icons.Default.Refresh, "刷新") }
+                            if (state.tab == 3) {
+                                val dark = LocalOolongColors.current.dark
+                                IconButton(onClick = {
+                                    appearance.save(appearance.value.copy(mode = if (dark) ThemeMode.Light else ThemeMode.Dark))
+                                }) {
+                                    Icon(
+                                        painterResource(if (dark) R.drawable.oolong_me_night_on else R.drawable.oolong_me_night),
+                                        if (dark) "切换到浅色外观" else "切换到深色外观",
+                                    )
+                                }
+                            }
                         },
                     ) { padding ->
                         scrollStates.SaveableStateProvider("tab-${state.tab}") {
                             when (state.tab) {
                                 0 -> OolongHome(state.groups, state.favoriteForums.values, state.homeLoading,
                                     state.homeError, model::openForum, model::loadHome, rememberLazyListState(),
-                                    padding, recentForums = state.recentForums, onSearch = { model.openExtra(ExtraPage.Search) })
+                                    padding, recentForums = state.recentForums)
                                 1 -> if (state.signedIn) {
                                     OolongHot(media(state.hot.values), state.hot.loading, state.hot.error, model::openTopic,
                                         { model.loadHot(force = true) }, rememberLazyListState(), padding,
@@ -160,62 +194,91 @@ private fun Reader(model: ReaderViewModel, appearance: AppearanceStore) {
                                     { model.loadNotices(force = true) }, model::openNotice,
                                     model::loadConversations, model::openConversation)
                                 3 -> ProfilePage(state.signedIn, state.myProfile, padding, model::showLogin,
-                                    { confirmSignOut = true }, model::openExtra, model::openMyProfile)
+                                    model::openExtra, model::openMyProfile, state.history.values.firstOrNull()?.title)
                             }
                         }
                     }
                     Section.Forum -> {
                         val view = requireNotNull(route.forum)
                         val selected = state.favoriteForums.values.any { it.key == view.forum.key }
-                        OolongScaffold(view.forum.name, onBack = model::goBack, actions = {
-                            IconButton(onClick = model::refreshTopics) { Icon(Icons.Default.Refresh, "刷新主题") }
+                        OolongScaffold(view.forum.name, onBack = model::goBack,
+                            titleIcon = view.forum.iconUrl, showTitleIcon = true, actions = {
+                            IconButton(onClick = { model.openSearch(view.forum) }) {
+                                Icon(Icons.Default.Search, "在本版面搜索")
+                            }
                             FavoriteAction(selected, "收藏版面", state.busyAction) { model.toggleForum(view.forum) }
                         }) { padding ->
                             OolongForum(view.forum, media(view.topics), view.loading, view.error, view.page < view.pages,
-                                state.signedIn, model::openTopic, model::appendTopics, model::refreshTopics,
+                                state.signedIn, model::openTopic, { model.appendTopics(view.forum.key) }, model::refreshTopics,
                                 model::showLogin, rememberLazyListState(), padding,
                                 subforums = view.subforums, onSubforum = model::openForum, onRetry = model::retryTopics,
-                                onVisibleTopics = model::enrichVisible, onAuthor = model::openPerson)
+                                onVisibleTopics = model::enrichVisible, onAuthor = model::openPerson,
+                                loadingMore = view.loading && !view.retryRefresh)
                         }
                     }
                     Section.Thread -> {
                         val view = requireNotNull(route.thread)
-                        val scroll = rememberSaveable(view.page, saver = LazyListState.Saver) { LazyListState() }
+                        val scroll = rememberSaveable(view.authorOnly, view.reversed, saver = LazyListState.Saver) { LazyListState() }
                         val board = view.topic.forumName.ifBlank { currentForum?.forum?.name.orEmpty() }
-                        OolongScaffold(board.ifBlank { "NGA" }, onBack = model::goBack, sampleContent = false, actions = {
-                            FavoriteAction(view.topic.favored, "收藏帖子", state.busyAction) { model.toggleTopic(view.topic) }
-                        }) { padding ->
-                            OolongThread(view.topic, view.posts, view.page, view.pages, view.loading, view.error,
-                                view.cached, model::readPage, { model.readPage(view.page) }, scroll, padding,
-                                fontScale = appearance.value.readingScale, onReply = model::beginReply, showImages = model.reading.value.showImages,
+                        val forumIcon = currentForum?.forum?.takeIf { it.name == board }?.iconUrl.orEmpty()
+                            .ifBlank { state.groups.asSequence().flatMap { it.forums.asSequence() }
+                                .firstOrNull { it.name == board }?.iconUrl.orEmpty() }
+                        OolongScaffold(board.ifBlank { "NGA" }, onBack = model::goBack, sampleContent = false,
+                            titleIcon = forumIcon, showTitleIcon = board.isNotBlank(), scrolledTitle = view.topic.title) { padding ->
+                            OolongThread(view.topic, view.posts, view.loading, view.error, view.cached,
+                                model::retryThread, scroll, padding,
+                                fontScale = appearance.value.readingScale,
+                                authorOnly = view.authorOnly,
+                                onAuthorOnlyChange = { model.toggleAuthorOnly() },
+                                favorited = view.topic.favored,
+                                onFavorite = { model.toggleTopic(view.topic) },
+                                onReply = model::beginReply, showImages = model.reading.value.showImages,
                                 replyOpen = state.replying, draft = state.draft, onDraft = model::changeDraft,
                                 onDismissReply = model::dismissReply, onSend = model::sendReply,
                                 sending = state.busyAction, replyError = state.replyError,
-                                confirmSend = model.reading.value.confirmReply, onProfile = model::openPerson)
+                                confirmSend = model.reading.value.confirmReply, onProfile = model::openPerson,
+                                onLoadMore = model::loadMoreThread, hasMore = view.hasMore,
+                                loadingMore = view.loadingMore, loadMoreError = view.loadMoreError,
+                                reversed = view.reversed, onReverse = model::toggleThreadOrder)
                         }
                     }
                     Section.Extra -> {
                         val page = requireNotNull(route.extra)
                         val title = when (page) {
+                            ExtraPage.Settings -> "设置"
                             ExtraPage.Appearance -> "外观"
                             ExtraPage.Reading -> "阅读与数据"
                             ExtraPage.Favorites -> "我的收藏"
                             ExtraPage.History -> "浏览历史"
                             ExtraPage.Search -> "搜索"
                         }
-                        OolongScaffold(title, onBack = model::goBack) { padding ->
+                        if (page == ExtraPage.Search) {
+                            OolongSearch(state.query, model::setQuery, model::search,
+                                state.searchForums.values, media(state.searchTopics.values),
+                                state.searchForums.loading, state.searchTopics.loading,
+                                state.searchForums.error, state.searchTopics.error,
+                                model::openForum, model::openTopic, model::goBack, forumScope = route.searchScope,
+                                onVisibleTopics = model::enrichVisible, onAuthor = model::openPerson)
+                        } else OolongScaffold(title, onBack = model::goBack) { padding ->
                             when (page) {
+                                ExtraPage.Settings -> OolongSettingsHome(
+                                    state.signedIn, state.myProfile, padding, model::openMyProfile,
+                                    onAppearance = { model.openExtra(ExtraPage.Appearance) },
+                                    onReading = { model.openExtra(ExtraPage.Reading) },
+                                    onSignOut = { confirmSignOut = true },
+                                )
                                 ExtraPage.Appearance -> OolongAppearance(appearance.value, appearance::save, padding)
                                 ExtraPage.Reading -> MngaReadingSettings(model.reading.value, model.reading::save,
                                     { confirmClearCache = true }, padding)
-                                ExtraPage.Search -> SearchPage(state, padding, model::setQuery, model::search,
-                                    model::openForum, model::openTopic)
+                                ExtraPage.Search -> Unit
                                 ExtraPage.Favorites -> if (state.signedIn) {
-                                    OolongHot(state.favorites.values, state.favorites.loading, state.favorites.error,
-                                        model::openTopic, { model.loadFavorites(force = true) }, rememberLazyListState(), padding)
+                                    OolongHot(media(state.favorites.values), state.favorites.loading, state.favorites.error,
+                                        model::openTopic, { model.loadFavorites(force = true) }, rememberLazyListState(), padding,
+                                        onVisibleTopics = model::enrichVisible, onAuthor = model::openPerson)
                                 } else SignInPrompt(padding, model::showLogin)
-                                ExtraPage.History -> OolongHot(state.history.values, state.history.loading, state.history.error,
-                                    model::openTopic, { model.loadHistory(force = true) }, rememberLazyListState(), padding)
+                                ExtraPage.History -> OolongHot(media(state.history.values), state.history.loading, state.history.error,
+                                    model::openTopic, { model.loadHistory(force = true) }, rememberLazyListState(), padding,
+                                    onVisibleTopics = model::enrichVisible, onAuthor = model::openPerson)
                             }
                         }
                     }

@@ -2,6 +2,7 @@ package com.bugenzhao.mnga
 
 data class ForumItem(val key: String, val name: String, val iconUrl: String = "")
 data class ForumGroup(val name: String, val forums: List<ForumItem>)
+
 data class TopicItem(
     val id: String,
     val title: String,
@@ -17,6 +18,7 @@ data class TopicItem(
     val authorId: String = "",
     val tags: List<String> = emptyList(),
     val previewImages: List<String> = emptyList(),
+    val anonymousAuthor: Boolean = false,
 )
 
 enum class NoticeKind { Interaction, System, Private }
@@ -55,10 +57,14 @@ data class PostItem(
     val authorId: String = "",
 )
 
+enum class PostTextFormat { Bold, Italic, Underline, Strike, Superscript, Subscript, Code, Color, Size }
+
+data class PostTextSpan(val start: Int, val end: Int, val format: PostTextFormat, val value: String = "")
+
 sealed interface ContentBlock {
-    data class Text(val text: String) : ContentBlock
-    data class Quote(val text: String) : ContentBlock
+    data class Text(val text: String, val spans: List<PostTextSpan> = emptyList()) : ContentBlock
+    data class Quote(val title: String, val body: List<ContentBlock>) : ContentBlock
     data class Image(val url: String) : ContentBlock
     data class Link(val text: String, val url: String) : ContentBlock
-    data class Fold(val title: String, val text: String) : ContentBlock
+    data class Fold(val title: String, val body: List<ContentBlock>) : ContentBlock
 }

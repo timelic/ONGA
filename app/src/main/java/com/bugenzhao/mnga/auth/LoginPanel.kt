@@ -18,23 +18,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.bugenzhao.mnga.protos.datamodel.DataModel.AuthInfo
-import com.google.protobuf.InvalidProtocolBufferException
 
 @Composable
-fun LoginPanel(onSession: (AuthInfo) -> Unit, onCancel: () -> Unit, checking: Boolean, error: String?) {
+internal fun LoginPanel(onSession: (NgaSession) -> Unit, onCancel: () -> Unit, checking: Boolean, error: String?) {
     val context = LocalContext.current
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val bytes = result.data?.getByteArrayExtra(NgaLoginActivity.SESSION)
-        if (result.resultCode == Activity.RESULT_OK && bytes != null) {
-            try {
-                onSession(AuthInfo.parseFrom(bytes))
-            } catch (_: InvalidProtocolBufferException) {
-                onCancel()
-            }
-        } else {
-            onCancel()
-        }
+        val uid = result.data?.getStringExtra(NgaLoginActivity.SESSION_UID).orEmpty()
+        val token = result.data?.getStringExtra(NgaLoginActivity.SESSION_TOKEN).orEmpty()
+        val session = NgaSession(uid, token)
+        if (result.resultCode == Activity.RESULT_OK && session.signedIn) onSession(session) else onCancel()
     }
     val open = { launcher.launch(Intent(context, NgaLoginActivity::class.java)) }
     LaunchedEffect(Unit) {

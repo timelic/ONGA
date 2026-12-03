@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.Icon
 import androidx.compose.material.IconButton
@@ -27,13 +29,16 @@ import androidx.compose.material.MaterialTheme
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -42,12 +47,17 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.bugenzhao.mnga.R
+import com.bugenzhao.mnga.ui.discover.ForumIcon
 import com.bugenzhao.mnga.ui.settings.LocalOolongColors
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.rememberHazeState
@@ -60,6 +70,10 @@ private val TopBarItemHeight = 48.dp
 private val TopBarRowPadding = 16.dp
 private val TopBarEdgeExtend = 24.dp
 private val TopBarEdgeReveal = 32.dp
+private val TitleRollStart = 24.dp
+private val TitleRollDistance = 56.dp
+private val DockedAvatarSize = 28.dp
+private val DockedNameGap = 10.dp
 private val AutoCompactDistance = 24.dp
 
 /**
@@ -77,6 +91,9 @@ fun OolongScaffold(
     actions: @Composable RowScope.() -> Unit = {},
     sampleContent: Boolean = true,
     unreadCount: Int = 0,
+    titleIcon: String = "",
+    scrolledTitle: String = "",
+    showTitleIcon: Boolean = titleIcon.isNotBlank(),
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val state = rememberHazeState()
@@ -90,6 +107,11 @@ fun OolongScaffold(
     var compactWalk by remember(title, selectedTab) { mutableFloatStateOf(0f) }
     val revealPx = with(density) { TopBarEdgeReveal.toPx().coerceAtLeast(1f) }
     val edgeStrength = remember(pageScroll, revealPx) { { pageScroll.reveal(revealPx) } }
+    val rollStart = with(density) { TitleRollStart.toPx() }
+    val rollDistance = with(density) { TitleRollDistance.toPx().coerceAtLeast(1f) }
+    val titleRoll = remember(pageScroll, rollStart, rollDistance) {
+        { pageScroll.reveal(rollDistance, start = rollStart, fallback = 0f) }
+    }
     val compactPx = with(density) { AutoCompactDistance.toPx() }
     val scroll = remember(title, selectedTab, compactPx) {
         object : NestedScrollConnection {
@@ -136,7 +158,15 @@ fun OolongScaffold(
                             systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                         ),
                     ) {
-                        OolongTitleRow(title = title, onBack = onBack, actions = actions)
+                        OolongTitleRow(
+                            title = title,
+                            titleIcon = titleIcon,
+                            showTitleIcon = showTitleIcon,
+                            scrolledTitle = scrolledTitle,
+                            titleRoll = titleRoll,
+                            onBack = onBack,
+                            actions = actions,
+                        )
                     }
                 }
                 if (tabs) {
@@ -158,6 +188,10 @@ private enum class TopBarSlot { Navigation, Title, Actions }
 @Composable
 private fun OolongTitleRow(
     title: String,
+    titleIcon: String,
+    showTitleIcon: Boolean,
+    scrolledTitle: String,
+    titleRoll: () -> Float,
     onBack: (() -> Unit)?,
     actions: @Composable RowScope.() -> Unit,
 ) {
@@ -183,14 +217,7 @@ private fun OolongTitleRow(
             val titleStart = (nav?.width ?: 0) + (if (nav != null) 8.dp else 4.dp).roundToPx()
             val titleRoom = (width - titleStart - 8.dp.roundToPx() - acts.width).coerceAtLeast(0)
             val text = subcompose(TopBarSlot.Title) {
-                Text(
-                    title,
-                    modifier = Modifier.semantics { heading() },
-                    style = MaterialTheme.typography.h6,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                OolongTopBarTitle(title, titleIcon, showTitleIcon, scrolledTitle, titleRoll)
             }.first().measure(loose.copy(maxWidth = titleRoom))
             layout(width, height) {
                 nav?.placeRelative(0, (height - nav.height) / 2)
@@ -198,5 +225,97 @@ private fun OolongTitleRow(
                 text.placeRelative(titleStart, (height - text.height) / 2, zIndex = -1f)
             }
         }
+    }
+}
+
+/**
+ * Uses Oolong's docked avatar and name spacing. The reader's title rolls with the list itself,
+ * so even a fast reversal or a restored scroll position keeps its heading in the same place.
+ */
+@Composable
+private fun OolongTopBarTitle(
+    title: String,
+    titleIcon: String,
+    showTitleIcon: Boolean,
+    scrolledTitle: String,
+    progress: () -> Float,
+) {
+    if (scrolledTitle.isBlank()) {
+        ForumTitle(
+            title, titleIcon, showTitleIcon, reader = false,
+            modifier = Modifier.semantics(mergeDescendants = true) { heading() },
+        )
+        return
+    }
+
+    val threadHeading by remember(progress) { derivedStateOf { progress() >= 0.5f } }
+    val heading = if (threadHeading) scrolledTitle else title
+    val accessible = Modifier.clearAndSetSemantics {
+        heading()
+        text = AnnotatedString(heading)
+    }
+    if (LocalReduceMotion.current) {
+        ForumTitle(
+            heading,
+            titleIcon,
+            showTitleIcon && !threadHeading,
+            reader = !threadHeading,
+            modifier = accessible,
+        )
+        return
+    }
+
+    val travel = with(LocalDensity.current) { DockedAvatarSize.toPx() }
+    Box(
+        modifier = accessible.height(TopBarItemHeight).clipToBounds(),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        ForumTitle(
+            title,
+            titleIcon,
+            showTitleIcon,
+            reader = true,
+            modifier = Modifier.graphicsLayer {
+                val fraction = progress()
+                translationY = -travel * fraction
+                alpha = 1f - fraction
+            },
+        )
+        ForumTitle(
+            scrolledTitle,
+            "",
+            false,
+            reader = false,
+            modifier = Modifier.graphicsLayer {
+                val fraction = progress()
+                translationY = travel * (1f - fraction)
+                alpha = fraction
+            },
+        )
+    }
+}
+
+@Composable
+private fun ForumTitle(
+    title: String,
+    icon: String,
+    showIcon: Boolean,
+    reader: Boolean,
+    modifier: Modifier,
+) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        if (showIcon) {
+            ForumIcon(icon, DockedAvatarSize)
+            Spacer(Modifier.width(DockedNameGap))
+        }
+        Text(
+            text = title,
+            modifier = Modifier.weight(1f, fill = false),
+            style = MaterialTheme.typography.h6,
+            fontSize = if (reader) 15.sp else MaterialTheme.typography.h6.fontSize,
+            fontWeight = if (reader) FontWeight.SemiBold else FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

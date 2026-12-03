@@ -32,6 +32,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
+import com.bugenzhao.mnga.ui.settings.DefaultGlassClarity
 import com.bugenzhao.mnga.ui.settings.GlassMode
 import com.bugenzhao.mnga.ui.settings.LocalAppearance
 import dev.chrisbanes.haze.ExperimentalHazeApi
@@ -54,6 +56,13 @@ import oolong.core.designsystem.theme.Motion
 import oolong.core.designsystem.theme.SmoothCornerShape
 
 private enum class Tier { Glass, Blur, Solid }
+
+@Composable
+private fun glassFrost(): Float {
+    val clarity = LocalAppearance.current.glassClarity
+    return if (clarity < DefaultGlassClarity) lerp(2f, 1f, clarity / DefaultGlassClarity)
+    else lerp(1f, 0.25f, (clarity - DefaultGlassClarity) / (1f - DefaultGlassClarity))
+}
 
 @Composable
 private fun tier(): Tier {
@@ -131,16 +140,18 @@ private val LightAbove = BiasAlignment(horizontalBias = 0f, verticalBias = 8f)
 internal fun Modifier.floatingGlass(shape: Shape, touchLight: InteractionSource? = null): Modifier {
     val source = LocalGlassSource.current
     val background = MaterialTheme.colors.background
+    val frost = glassFrost()
     val edge = if (MaterialTheme.colors.isLight) Color.Black.copy(alpha = 0.06f)
         else Color.White.copy(alpha = 0.10f)
     return when (if (source == null) Tier.Solid else tier()) {
         Tier.Glass -> {
-            val style = remember(shape, background, touchLight != null) {
+            val style = remember(shape, background, touchLight != null, frost) {
                 GlassStyle.regular.then {
                     shape(shape.circular())
                     backgroundColor(background)
                     lightPosition(LightAbove)
-                    optics { copy(depth = OpticalSizeValue.Fixed(1f), blurRadius = OpticalSizeValue.Fixed(4.dp)) }
+                    optics { copy(depth = OpticalSizeValue.Fixed(1f), blurRadius = OpticalSizeValue.Fixed(4.dp * frost)) }
+                    if (frost > 1f) tint(background.copy(alpha = 0.5f * (frost - 1f)))
                     if (touchLight != null) {
                         interactionPositionAnimationSpec(snap())
                         pressed {
@@ -160,12 +171,12 @@ internal fun Modifier.floatingGlass(shape: Shape, touchLight: InteractionSource?
             )
         }
         Tier.Blur -> {
-            val style = remember(background) {
+            val style = remember(background, frost) {
                 HazeBlurStyle {
                     backgroundColor(background)
-                    blurRadius(20.dp)
+                    blurRadius(20.dp * frost)
                     noiseFactor(0f)
-                    colorEffects(listOf(HazeColorEffect.tint(background.copy(alpha = 0.72f))))
+                    colorEffects(listOf(HazeColorEffect.tint(background.copy(alpha = (0.72f * frost).coerceAtMost(0.92f)))))
                 }
             }
             shadow(3.dp, shape, clip = false)
@@ -220,6 +231,7 @@ internal fun Modifier.topBarGlass(shown: () -> Float): Modifier {
     val background = MaterialTheme.colors.background
     val source = LocalGlassSource.current
     val solid = source == null || tier() == Tier.Solid
+    val frost = glassFrost()
     val density = LocalDensity.current
     var height by remember { mutableIntStateOf(0) }
     val measured = onSizeChanged { height = it.height }
@@ -251,14 +263,14 @@ internal fun Modifier.topBarGlass(shown: () -> Float): Modifier {
         val stop = if (height > 0) (handOffPixels / height).coerceIn(0f, 1f) else 0f
         Brush.verticalGradient(0f to Color.Black, 1f - stop to Color.Black, 1f to Color.Transparent)
     }
-    val style = remember(background, progressive, handOff, shown) {
+    val style = remember(background, progressive, handOff, shown, frost) {
         HazeBlurStyle {
             backgroundColor(background)
-            blurRadius(12.dp * strength)
+            blurRadius(12.dp * strength * frost)
             noiseFactor(0f)
             progressive(progressive)
             mask(handOff)
-            colorEffects(listOf(HazeColorEffect.tint(scrollEdgeTint(background, 0.5f * strength))))
+            colorEffects(listOf(HazeColorEffect.tint(scrollEdgeTint(background, (0.5f * frost).coerceAtMost(0.92f) * strength))))
         }
     }
     return measured.hazeBlur(

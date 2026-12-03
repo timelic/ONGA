@@ -1,7 +1,12 @@
 package com.bugenzhao.mnga.ui.discover
 
-// Adapted from Oolong at caaa39ef: ui/main/home/{HomePage,RecentForums}.kt and ui/designsystem/Chip.kt.
+// Adapted from Oolong at caaa39ef: ui/main/home/{HomePage,RecentForums}.kt and ui/designsystem/{Chip,SharedHeader}.kt.
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
@@ -12,6 +17,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +36,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -38,18 +46,24 @@ import androidx.compose.material.MaterialTheme
 import androidx.compose.material.Text
 import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -58,17 +72,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.bugenzhao.mnga.ForumGroup
 import com.bugenzhao.mnga.ForumItem
+import com.bugenzhao.mnga.R
 import com.bugenzhao.mnga.ui.chrome.oolongPageScroll
 import com.bugenzhao.mnga.ui.settings.LocalOolongColors
 import oolong.core.designsystem.theme.Corners
 import oolong.core.designsystem.theme.LocalReduceMotion
 import oolong.core.designsystem.theme.Motion
 import oolong.core.designsystem.theme.PressFeedback
+import oolong.core.designsystem.theme.pressScale
 import oolong.core.designsystem.theme.Spacing
 import oolong.core.designsystem.theme.TextStyles
 
@@ -83,16 +100,42 @@ fun OolongHome(
     scroll: LazyListState,
     padding: PaddingValues,
     recentForums: List<ForumItem> = emptyList(),
-    onSearch: (() -> Unit)? = null,
 ) {
-    var selectedGroupKey by rememberSaveable { mutableStateOf<String?>(null) }
-    val selected = groups.firstOrNull { it.categoryKey() == selectedGroupKey } ?: groups.firstOrNull()
     val largeText = LocalDensity.current.fontScale > 1.2f
+    val reduceMotion = LocalReduceMotion.current
     val favoriteRows = remember(favorites) { favorites.chunked(ForumColumnCount) }
-    val boardRows = remember(selected) { selected?.forums.orEmpty().chunked(ForumColumnCount) }
-    val categoryIndex = (if (onSearch != null) 1 else 0) +
-        (if (recentForums.isNotEmpty()) 1 else 0) +
+    val recentColumns = if (largeText) 4 else 5
+    val recentRows = remember(recentForums, recentColumns) { recentForums.take(recentColumns * 3).chunked(recentColumns) }
+    var recentOpen by rememberSaveable { mutableStateOf(false) }
+    val categoryIndex = (if (recentRows.isNotEmpty()) 1 else 0) +
         (if (favoriteRows.isNotEmpty()) favoriteRows.size + 1 else 0)
+
+    var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val selected = groups.indexOfFirst { it.categoryKey() == selectedKey }.coerceAtLeast(0)
+    val rows = remember(groups) { groups.map { it.forums.chunked(ForumColumnCount) } }
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+    val select: (Int) -> Unit = { index ->
+        if (index in groups.indices && index != selected) {
+            selectedKey = groups[index].categoryKey()
+            if (scroll.firstVisibleItemIndex > categoryIndex) scroll.requestScrollToItem(categoryIndex)
+        }
+    }
+    val currentSelection by rememberUpdatedState(selected)
+    val currentSelect by rememberUpdatedState(select)
+    // Only the category grid handles horizontal swipes. The shared content stays in one list.
+    val categorySwipe = Modifier.pointerInput(direction, groups.size) {
+        if (groups.size <= 1) return@pointerInput
+        var distance = 0f
+        val threshold = 36.dp.toPx()
+        detectHorizontalDragGestures(
+            onDragStart = { distance = 0f },
+            onHorizontalDrag = { _, delta -> distance += delta * direction },
+            onDragEnd = {
+                if (distance > threshold) currentSelect(currentSelection - 1)
+                else if (distance < -threshold) currentSelect(currentSelection + 1)
+            },
+        )
+    }
 
     OolongPullRefresh(
         refreshing = loading && groups.isNotEmpty(),
@@ -100,12 +143,9 @@ fun OolongHome(
         indicatorTop = padding.calculateTopPadding(),
     ) {
         LazyColumn(state = scroll, contentPadding = padding, modifier = Modifier.fillMaxSize().oolongPageScroll(scroll)) {
-            onSearch?.let { openSearch ->
-                item(key = "SearchBox") { SearchBox(onClick = openSearch) }
-            }
-            if (recentForums.isNotEmpty()) {
+            if (recentRows.isNotEmpty()) {
                 item(key = "RecentForums") {
-                    QuickForums("最近访问", recentForums, if (largeText) 4 else 5, onForum)
+                    QuickForums("最近访问", recentRows, recentColumns, recentOpen, { recentOpen = !recentOpen }, onForum)
                 }
             }
             if (favoriteRows.isNotEmpty()) {
@@ -114,18 +154,24 @@ fun OolongHome(
                     ForumRow(row, onForum)
                 }
             }
-            if (selected != null) {
-                stickyHeader(key = "CategoryTabs") {
-                    CategoryTabs(groups, selected) { group ->
-                        if (group == selected) return@CategoryTabs
-                        selectedGroupKey = group.categoryKey()
-                        if (scroll.firstVisibleItemIndex >= categoryIndex) {
-                            scroll.requestScrollToItem(categoryIndex)
-                        }
+            if (groups.isNotEmpty()) {
+                stickyHeader(key = "CategoryTabs") { CategoryTabs(groups, selected, select) }
+                items(rows[selected].size, key = { index -> "category-row-$index" }) { index ->
+                    AnimatedContent(
+                        targetState = selected,
+                        modifier = Modifier.fillMaxWidth().clipToBounds().then(categorySwipe),
+                        transitionSpec = {
+                            if (reduceMotion) EnterTransition.None togetherWith ExitTransition.None
+                            else {
+                                val side = (if (targetState > initialState) 1 else -1) * direction
+                                slideInHorizontally(Motion.settle()) { it * side } togetherWith
+                                    slideOutHorizontally(Motion.settle()) { -it * side }
+                            }
+                        },
+                        label = "forum category row",
+                    ) { category ->
+                        rows.getOrNull(category)?.getOrNull(index)?.let { ForumRow(it, onForum) }
                     }
-                }
-                items(boardRows, key = { "forum-${selected.name}-${it.first().key}" }) { row ->
-                    ForumRow(row, onForum)
                 }
             }
             if (groups.isEmpty() || error != null) {
@@ -139,40 +185,50 @@ fun OolongHome(
 @Composable
 private fun CategoryTabs(
     groups: List<ForumGroup>,
-    selected: ForumGroup,
-    onSelect: (ForumGroup) -> Unit,
+    selected: Int,
+    onSelect: (Int) -> Unit,
 ) {
     val colors = LocalOolongColors.current
+    val tabs = rememberLazyListState()
+    val reduceMotion = LocalReduceMotion.current
+    LaunchedEffect(selected, groups.size) {
+        if (selected !in groups.indices) return@LaunchedEffect
+        if (tabs.layoutInfo.visibleItemsInfo.none { it.index == selected }) {
+            if (reduceMotion) tabs.scrollToItem(selected) else tabs.animateScrollToItem(selected)
+        }
+    }
     LazyRow(
+        state = tabs,
         modifier = Modifier.fillMaxWidth().background(colors.background).selectableGroup(),
-        contentPadding = PaddingValues(horizontal = 16.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(groups, key = ForumGroup::categoryKey) { group ->
-            val active = group == selected
+        itemsIndexed(groups, key = { _, group -> group.categoryKey() }) { index, group ->
+            val active = index == selected
             val press = remember { MutableInteractionSource() }
-            Box(
-                modifier = Modifier.heightIn(min = 44.dp)
-                    .semantics { contentDescription = "分类 ${group.name}" }.selectable(
-                    selected = active,
-                    interactionSource = press,
-                    indication = PressFeedback.overlay(Corners.full),
-                    role = Role.Tab,
-                    onClick = { onSelect(group) },
-                ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = group.name,
-                    modifier = Modifier
-                        .background(if (active) colors.accent.copy(alpha = 0.14f) else colors.chip, Corners.full)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    color = if (active) colors.accent else colors.textSecondary,
-                    fontSize = 13.sp,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1,
-                )
-            }
+            val background by animateColorAsState(
+                if (active) colors.accent.copy(alpha = 0.14f) else colors.chip,
+                Motion.snap(), label = "category capsule",
+            )
+            Text(
+                text = group.name,
+                modifier = Modifier.pressScale(press)
+                    .clip(Corners.full)
+                    .background(background)
+                    .semantics { contentDescription = "分类 ${group.name}" }
+                    .selectable(
+                        selected = active,
+                        interactionSource = press,
+                        indication = PressFeedback.overlay(Corners.full),
+                        role = Role.Tab,
+                        onClick = { onSelect(index) },
+                    )
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                color = if (active) colors.accent else colors.textSecondary,
+                fontSize = 13.sp,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -180,24 +236,6 @@ private fun CategoryTabs(
 private const val ForumColumnCount = 2
 
 private fun ForumGroup.categoryKey(): String = "category:${name}:${forums.firstOrNull()?.key.orEmpty()}"
-
-@Composable
-private fun SearchBox(onClick: () -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .fillMaxWidth()
-            .clip(Corners.md)
-            .background(chipColor())
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-    ) {
-        Icon(DiscoverIcons.Search, contentDescription = null, tint = mutedColor(), modifier = Modifier.size(24.dp))
-        Spacer(Modifier.width(16.dp))
-        Text("搜索版面或帖子", fontSize = 14.sp, color = mutedColor())
-    }
-}
 
 @Composable
 private fun ForumSectionHeader(title: String) {
@@ -241,7 +279,7 @@ private fun ForumRow(forums: List<ForumItem>, onForum: (ForumItem) -> Unit) {
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                DiscoverAvatar(forum.iconUrl, forum.name, 24.dp)
+                ForumIcon(forum.iconUrl, 24.dp)
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = forum.name,
@@ -258,10 +296,15 @@ private fun ForumRow(forums: List<ForumItem>, onForum: (ForumItem) -> Unit) {
 }
 
 @Composable
-private fun QuickForums(title: String, forums: List<ForumItem>, columns: Int, onForum: (ForumItem) -> Unit) {
-    val rows = forums.take(columns * 3).chunked(columns)
+private fun QuickForums(
+    title: String,
+    rows: List<List<ForumItem>>,
+    columns: Int,
+    open: Boolean,
+    onToggle: () -> Unit,
+    onForum: (ForumItem) -> Unit,
+) {
     val expandable = rows.size > 1
-    var open by rememberSaveable { mutableStateOf(false) }
     val reduceMotion = LocalReduceMotion.current
     val angle by animateFloatAsState(
         if (open) 180f else 0f, if (reduceMotion) snap() else Motion.settle(), label = "recent forums arrow",
@@ -269,19 +312,33 @@ private fun QuickForums(title: String, forums: List<ForumItem>, columns: Int, on
     Column {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
-                .clickable(enabled = expandable, role = Role.Button) { open = !open }
-                .padding(start = 16.dp, end = Spacing.sm, top = Spacing.xs, bottom = Spacing.xxs),
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = Spacing.sm, top = Spacing.xs, bottom = Spacing.xxs),
         ) {
             SectionChip(title)
             Spacer(Modifier.weight(1f))
             if (expandable) {
-                Icon(
-                    DiscoverIcons.ExpandMore,
-                    if (open) "收起常用版面" else "展开常用版面",
-                    tint = mutedColor(),
-                    modifier = Modifier.size(20.dp).rotate(angle),
-                )
+                val press = remember { MutableInteractionSource() }
+                Box(
+                    modifier = Modifier.pressScale(press)
+                        .size(width = 36.dp, height = 28.dp)
+                        .clip(Corners.full)
+                        .background(chipColor())
+                        .semantics { contentDescription = if (open) "收起常用版面" else "展开常用版面" }
+                        .clickable(
+                            interactionSource = press,
+                            indication = PressFeedback.overlay(Corners.full),
+                            role = Role.Button,
+                            onClick = onToggle,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        DiscoverIcons.ExpandMore,
+                        contentDescription = null,
+                        tint = mutedColor(),
+                        modifier = Modifier.size(20.dp).rotate(angle),
+                    )
+                }
             }
         }
         rows.firstOrNull()?.let { TileRow(it, columns, onForum) }
@@ -300,15 +357,23 @@ private fun QuickForums(title: String, forums: List<ForumItem>, columns: Int, on
 private fun TileRow(forums: List<ForumItem>, columns: Int, onForum: (ForumItem) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = Spacing.xs)) {
         forums.forEach { forum ->
+            val press = remember(forum.key) { MutableInteractionSource() }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).padding(horizontal = 2.dp)
+                    .pressScale(press)
+                    .clip(Corners.lg)
                     .semantics { contentDescription = "版面 ${forum.name}" }
-                    .clickable { onForum(forum) }
+                    .clickable(
+                        interactionSource = press,
+                        indication = PressFeedback.overlay(Corners.lg),
+                        role = Role.Button,
+                        onClick = { onForum(forum) },
+                    )
                     .padding(vertical = 6.dp),
             ) {
-                DiscoverAvatar(forum.iconUrl, forum.name, 56.dp, shape = Corners.lg)
+                ForumIcon(forum.iconUrl, 56.dp, shape = Corners.lg)
                 Text(
                     forum.name, style = TextStyles.footnote, textAlign = TextAlign.Center,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 2.dp),
@@ -319,25 +384,33 @@ private fun TileRow(forums: List<ForumItem>, columns: Int, onForum: (ForumItem) 
     }
 }
 
+/** MNGA's default board icon, shown until NGA's board image is available. */
 @Composable
-internal fun DiscoverAvatar(url: String, label: String, size: Dp, shape: Shape = CircleShape) {
-    var imageLoaded by remember(url) { mutableStateOf(false) }
+internal fun ForumIcon(url: String, size: Dp, shape: Shape = CircleShape) {
+    var loaded by remember(url) { mutableStateOf(false) }
     Box(
-        Modifier.size(size).clip(shape).background(chipColor()),
+        modifier = Modifier.size(size).clip(shape).background(chipColor()).semantics {
+            stateDescription = if (loaded) "已加载" else "默认版面图标"
+        },
         contentAlignment = Alignment.Center,
     ) {
-        if (!imageLoaded) {
-            Text(label.trim().take(1), fontSize = if (size <= 24.dp) 10.sp else 14.sp, color = mutedColor())
+        if (!loaded) {
+            Icon(
+                painterResource(R.drawable.nga_default_forum_icon),
+                contentDescription = null,
+                tint = LocalOolongColors.current.accent,
+                modifier = Modifier.fillMaxSize(0.74f),
+            )
         }
         if (url.isNotBlank()) {
             AsyncImage(
                 model = url,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize().semantics { stateDescription = if (imageLoaded) "已加载" else "占位" },
-                onLoading = { imageLoaded = false },
-                onSuccess = { imageLoaded = true },
-                onError = { imageLoaded = false },
+                modifier = Modifier.matchParentSize(),
+                onLoading = { loaded = false },
+                onSuccess = { loaded = true },
+                onError = { loaded = false },
             )
         }
     }

@@ -3,20 +3,6 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.21"
 }
 
-val nativeOutput = layout.dir(providers.gradleProperty("nativeOutputPath")
-    .map { file(it) }
-    .orElse(rootProject.layout.projectDirectory.dir("native-generated").asFile))
-val preparedNative = providers.gradleProperty("usePreparedNative").map(String::toBoolean).orElse(false)
-val buildNative = tasks.register<Exec>("buildNative") {
-    val nativeProject = rootProject.layout.projectDirectory.dir("native")
-    val script = nativeProject.file("build-android.sh")
-    inputs.files(fileTree(nativeProject) { exclude("**/build/**", "**/.DS_Store") })
-    outputs.dir(nativeOutput.map { it.dir("java") })
-    outputs.dir(nativeOutput.map { it.dir("jniLibs") })
-    onlyIf { !preparedNative.get() }
-    commandLine("bash", script.asFile.absolutePath, nativeOutput.get().asFile.absolutePath)
-}
-
 android {
     namespace = "com.bugenzhao.mnga"
     compileSdk {
@@ -27,9 +13,8 @@ android {
         applicationId = providers.gradleProperty("applicationIdOverride").orElse("local.mnga.login").get()
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.3.0"
-        ndk.abiFilters += "arm64-v8a"
+        versionCode = 14
+        versionName = "0.9.3"
     }
 
     val pilotKeystore = providers.gradleProperty("pilotKeystore")
@@ -54,19 +39,10 @@ android {
 
     buildFeatures { compose = true }
 
-    sourceSets.named("main") {
-        java.srcDir(nativeOutput.get().dir("java").asFile)
-        jniLibs.srcDir(nativeOutput.get().dir("jniLibs").asFile)
-    }
-
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-}
-
-tasks.named("preBuild") {
-    dependsOn(buildNative)
 }
 
 dependencies {
@@ -87,7 +63,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
-    implementation("com.google.protobuf:protobuf-javalite:4.29.3")
+    implementation("org.jsoup:jsoup:1.22.2")
+    implementation("androidx.emoji2:emoji2-bundled:1.7.0")
     implementation("io.coil-kt.coil3:coil-compose:3.6.3")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")
 }

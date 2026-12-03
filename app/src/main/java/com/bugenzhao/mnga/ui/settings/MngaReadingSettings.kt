@@ -1,8 +1,6 @@
 package com.bugenzhao.mnga.ui.settings
 
 import android.content.Context
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,8 +18,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.size
 import com.bugenzhao.mnga.ui.chrome.oolongPageScroll
-import oolong.core.designsystem.theme.Corners
-import oolong.core.designsystem.theme.PressFeedback
 
 @Immutable
 data class ReadingOptions(
@@ -68,70 +64,58 @@ fun MngaReadingSettings(
         state = scroll,
         modifier = Modifier.fillMaxSize().oolongPageScroll(scroll),
         contentPadding = padding,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item("reading") { GroupHeader("阅读") }
-        item("images") {
-            PrefsRow(
-                title = "显示帖子图片",
-                summary = "关闭后停止加载帖子正文中的图片",
-                icon = SettingIcon.Image,
-                modifier = Modifier.toggleable(
-                    value = options.showImages,
-                    role = Role.Switch,
-                    onValueChange = { onChange(options.copy(showImages = it)) },
-                ),
-            ) { AppearanceSwitch(options.showImages) }
+        item("reading") {
+            GroupHeader("阅读")
+            PreferenceGroup {
+                ReadingToggle("显示帖子图片", "关闭后停止加载帖子正文中的图片", options.showImages) {
+                    onChange(options.copy(showImages = it))
+                }
+                PreferenceDivider()
+                ReadingToggle("显示列表图片预览", "显示列表自带的配图", options.previewImages) {
+                    onChange(options.copy(previewImages = it))
+                }
+            }
         }
-        item("image-previews") {
-            PrefsRow(
-                title = "显示列表图片预览",
-                summary = "在热帖和主题列表中加载缩略图",
-                icon = SettingIcon.Image,
-                modifier = Modifier.toggleable(
-                    value = options.previewImages,
-                    role = Role.Switch,
-                    onValueChange = { onChange(options.copy(previewImages = it)) },
-                ),
-            ) { AppearanceSwitch(options.previewImages) }
+        item("interaction") {
+            GroupHeader("发帖")
+            PreferenceGroup {
+                ReadingToggle("发送前确认", "提交回复前显示确认窗口", options.confirmReply) {
+                    onChange(options.copy(confirmReply = it))
+                }
+            }
         }
-        item("interaction") { GroupHeader("发帖") }
-        item("confirm-reply") {
-            PrefsRow(
-                title = "发送前确认",
-                summary = "提交回复前显示确认窗口",
-                icon = SettingIcon.Confirm,
-                modifier = Modifier.toggleable(
-                    value = options.confirmReply,
-                    role = Role.Switch,
-                    onValueChange = { onChange(options.copy(confirmReply = it)) },
-                ),
-            ) { AppearanceSwitch(options.confirmReply) }
+        item("connection") {
+            GroupHeader("连接")
+            PreferenceGroup {
+                ChoiceRow(
+                    title = "帖子详情接口",
+                    selected = options.preferWeb,
+                    choices = listOf(false to "优先官方 App", true to "优先网页"),
+                ) { onChange(options.copy(preferWeb = it)) }
+            }
         }
-        item("connection") { GroupHeader("连接") }
-        item("topic-details-api") {
-            ChoiceRow(
-                title = "帖子详情接口",
-                selected = options.preferWeb,
-                choices = listOf(false to "优先 XML", true to "优先网页"),
-                icon = SettingIcon.Network,
-            ) { onChange(options.copy(preferWeb = it)) }
-        }
-        item("cache") { GroupHeader("缓存") }
-        item("clear-cache") {
-            PrefsRow(
-                title = "清除本地缓存",
-                summary = "清理已加载的论坛数据，保留登录态",
-                icon = SettingIcon.Cache,
-                modifier = Modifier.clickable(
-                    interactionSource = null,
-                    indication = PressFeedback.overlay(Corners.md),
-                    onClick = onClearCache,
-                ),
-            ) {
-                OolongSettingIcon(SettingIcon.Chevron, Modifier.size(20.dp), LocalOolongColors.current.textSecondary)
+        item("cache") {
+            GroupHeader("缓存")
+            PreferenceGroup {
+                PrefsRow(
+                    title = "清除本地缓存",
+                    summary = "清理已加载的论坛数据，保留登录态",
+                    modifier = preferenceAction(onClearCache),
+                ) {
+                    OolongSettingIcon(SettingIcon.Chevron, Modifier.size(20.dp), LocalOolongColors.current.textSecondary)
+                }
             }
         }
         item("reading-bottom") { Spacer(Modifier.height(20.dp)) }
     }
+}
+
+@Composable
+private fun ReadingToggle(title: String, summary: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    PrefsRow(
+        title,
+        summary,
+        modifier = Modifier.toggleable(value = checked, role = Role.Switch, onValueChange = onChange),
+    ) { AppearanceSwitch(checked) }
 }

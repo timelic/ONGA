@@ -25,13 +25,13 @@ internal class OolongPageScroll {
     internal class Source(private val list: LazyListState) {
         var start by mutableFloatStateOf(0f)
 
-        fun reveal(distance: Float): Float {
+        fun reveal(distance: Float, start: Float): Float {
             val info = list.layoutInfo
             if (info.totalItemsCount == 0) return 0f
             // Offsets already include the space reserved for the floating top bar. The first item
             // remains in visibleItemsInfo while it passes under that bar.
             val first = info.visibleItemsInfo.firstOrNull { it.index == 0 } ?: return 1f
-            return (-first.offset / distance).coerceIn(0f, 1f)
+            return ((-first.offset - start) / distance).coerceIn(0f, 1f)
         }
     }
 
@@ -44,14 +44,16 @@ internal class OolongPageScroll {
     }
 
     /** Use the list nearest the scaffold's start, blending between overlapping pages. */
-    fun reveal(distance: Float): Float {
+    fun reveal(distance: Float, start: Float = 0f, fallback: Float = 1f): Float {
+        // Almost every page is a single list. Only pagers need to order and blend their sources.
+        sources.singleOrNull()?.let { return it.reveal(distance, start) }
         val near = sources.sortedBy { abs(it.start) }
-        val a = near.firstOrNull() ?: return 1f
-        val first = a.reveal(distance)
+        val a = near.firstOrNull() ?: return fallback
+        val first = a.reveal(distance, start)
         val b = near.getOrNull(1)
         if (b == null || a.start == 0f) return first
         val span = abs(a.start) + abs(b.start)
-        return if (span > 0f) lerp(first, b.reveal(distance), abs(a.start) / span) else first
+        return if (span > 0f) lerp(first, b.reveal(distance, start), abs(a.start) / span) else first
     }
 }
 

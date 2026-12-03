@@ -16,7 +16,6 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -41,9 +40,7 @@ import androidx.compose.material.Text
 import androidx.compose.material.TextButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -98,9 +95,12 @@ internal fun ReaderReplyChrome(
     more: Boolean,
     onMore: (Boolean) -> Unit,
     onShare: () -> Unit,
-    onJump: (() -> Unit)?,
-    pageActions: @Composable () -> Unit,
-    hasPageActions: Boolean,
+    authorOnly: Boolean,
+    onAuthorOnlyChange: ((Boolean) -> Unit)?,
+    favorited: Boolean,
+    onFavorite: (() -> Unit)?,
+    reversed: Boolean,
+    onReverse: (() -> Unit)?,
     startPadding: Dp,
     endPadding: Dp,
     bottomPadding: Dp,
@@ -139,39 +139,38 @@ internal fun ReaderReplyChrome(
         modifier.fillMaxWidth().padding(start = startPadding + side, end = endPadding + side, bottom = bottom),
         contentAlignment = Alignment.BottomEnd,
     ) {
-        val actionsAtRest = if (hasPageActions) 208.dp else ReplyCapsuleHeight
-        val actionWidth = lerp(
-            actionsAtRest.coerceAtMost(maxWidth),
-            (if (onJump == null) 168.dp else 250.dp).coerceAtMost(maxWidth),
-            menuOpen.coerceIn(0f, 1f),
-        )
+        val actionsAtRest = ReplyCapsuleHeight
+        val grow = menuOpen.coerceIn(0f, 1f)
+        val actionWidth = lerp(actionsAtRest.coerceAtMost(maxWidth), 308.dp.coerceAtMost(maxWidth), grow)
+        val actionShape = SmoothCornerShape(26.dp)
         if (!opened && open < 0.01f) {
             AnimatedContent(
                 targetState = more,
                 modifier = Modifier.width(actionWidth).align(Alignment.BottomEnd)
-                    .oolongFloatingGlass(SmoothCornerShape.Capsule)
-                    .clip(SmoothCornerShape.Capsule),
-                transitionSpec = { fadeIn(Motion.fadeIn()) togetherWith fadeOut(Motion.fadeOut()) },
-                contentAlignment = Alignment.CenterEnd,
+                    .oolongFloatingGlass(actionShape)
+                    .clip(actionShape),
+                transitionSpec = {
+                    (fadeIn(Motion.fadeIn()) togetherWith fadeOut(Motion.fadeOut()))
+                        .using(SizeTransform(clip = true) { _, _ ->
+                            if (reduceMotion) snap() else if (targetState) Motion.morph() else Motion.dismiss()
+                        })
+                },
+                contentAlignment = Alignment.BottomEnd,
                 label = "more tools",
             ) { showing ->
-                Row(
-                    Modifier.fillMaxWidth().height(ReplyCapsuleHeight),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    if (showing) {
-                        TextButton(onClick = onShare) {
-                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Text("分享", Modifier.padding(start = 6.dp), style = TextStyles.label)
+                if (showing) {
+                    OolongThreadMenu(
+                        authorOnly, onAuthorOnlyChange, favorited, onFavorite,
+                        reversed, onReverse, onShare, onClose = { onMore(false) },
+                    )
+                } else {
+                    Box(
+                        Modifier.fillMaxWidth().height(ReplyCapsuleHeight),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        IconButton(onClick = { onMore(true) }) {
+                            Icon(Icons.Default.MoreVert, "更多")
                         }
-                        if (onJump != null) {
-                            TextButton(onClick = onJump) { Text("跳转页码", style = TextStyles.label) }
-                        }
-                        IconButton(onClick = { onMore(false) }) { Icon(Icons.Default.Close, "关闭更多") }
-                    } else {
-                        pageActions()
-                        IconButton(onClick = { onMore(true) }) { Icon(Icons.Default.MoreVert, "更多") }
                     }
                 }
             }

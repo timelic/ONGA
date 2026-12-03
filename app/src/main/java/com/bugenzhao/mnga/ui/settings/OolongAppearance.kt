@@ -55,6 +55,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -79,14 +82,13 @@ import kotlin.math.roundToInt
 @Composable
 fun OolongAppearance(appearance: Appearance, onChange: (Appearance) -> Unit, padding: PaddingValues) {
     val colors = LocalOolongColors.current
+    val context = LocalContext.current
     val scroll = rememberLazyListState()
     LazyColumn(
         state = scroll,
         modifier = Modifier.fillMaxSize().oolongPageScroll(scroll),
         contentPadding = padding,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item("appearance-title") { GroupHeader("外观") }
         item("appearance-preview") { AppearancePicker(appearance, onChange) }
         item("night-background") {
             val choices = listOf(
@@ -94,53 +96,72 @@ fun OolongAppearance(appearance: Appearance, onChange: (Appearance) -> Unit, pad
                 DarkBackground.Grey to "深邃灰",
                 DarkBackground.Black to "纯黑",
             )
-            ChoiceRow("深色背景", appearance.darkBackground, choices, icon = SettingIcon.Dark) { onChange(appearance.copy(darkBackground = it)) }
+            PreferenceGroup {
+                ChoiceRow(
+                    "深色背景", appearance.darkBackground, choices,
+                    choiceColor = { appearance.copy(darkBackground = it).colors(context, dark = true).background },
+                ) { onChange(appearance.copy(darkBackground = it)) }
+            }
         }
         item("accent-title") { GroupHeader("主题色") }
         item("accent-grid") { AccentGrid(appearance, onChange) }
-        item("glass-title") { GroupHeader("玻璃效果") }
         item("glass") {
-            ChoiceRow(
-                "材质", appearance.glass,
-                listOf(GlassMode.Glass to "液态玻璃", GlassMode.Blur to "磨砂", GlassMode.Solid to "不透明"),
-                icon = SettingIcon.Glass,
-            ) { onChange(appearance.copy(glass = it)) }
-        }
-        item("reduce-motion") {
-            PrefsRow(
-                "减弱动态效果",
-                "减少页面切换和控件弹跳",
-                icon = SettingIcon.Motion,
-                modifier = Modifier.toggleable(
-                    value = appearance.reduceMotion,
-                    role = Role.Switch,
-                    onValueChange = { onChange(appearance.copy(reduceMotion = it)) },
-                ),
-            ) { AppearanceSwitch(appearance.reduceMotion) }
-        }
-        item("reading-title") { GroupHeader("阅读") }
-        item("reading-scale") {
-            var draft by remember(appearance.readingScale) { mutableFloatStateOf(appearance.readingScale) }
-            Column(Modifier.padding(horizontal = 16.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    OolongSettingIcon(SettingIcon.Text)
-                    Spacer(Modifier.width(16.dp))
-                    Text("正文字号", Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.Medium, color = colors.text)
-                    Text("${(draft * 100).roundToInt()}%", fontSize = 14.sp, color = colors.textSecondary)
+            GroupHeader("玻璃效果")
+            PreferenceGroup {
+                ChoiceRow(
+                    "材质", appearance.glass,
+                    listOf(GlassMode.Glass to "液态玻璃", GlassMode.Blur to "磨砂", GlassMode.Solid to "不透明"),
+                ) { onChange(appearance.copy(glass = it)) }
+                if (appearance.glass != GlassMode.Solid && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    PreferenceDivider()
+                    Column(Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("通透度", Modifier.weight(1f), fontSize = 16.sp, color = colors.text)
+                            Text("${(appearance.glassClarity * 100).roundToInt()}%", fontSize = 14.sp, color = colors.textSecondary)
+                        }
+                        Slider(
+                            value = appearance.glassClarity,
+                            onValueChange = { onChange(appearance.copy(glassClarity = it)) },
+                            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "通透度" },
+                        )
+                    }
                 }
-                Slider(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    valueRange = 0.85f..1.4f,
-                    onValueChangeFinished = { onChange(appearance.copy(readingScale = draft)) },
-                )
-                Text(
-                    "帖子正文预览",
-                    modifier = Modifier.fillMaxWidth().background(colors.inset, Corners.md).padding(14.dp),
-                    color = colors.text,
-                    fontSize = (16 * draft).sp,
-                    lineHeight = (24 * draft).sp,
-                )
+                PreferenceDivider()
+                PrefsRow(
+                    "减弱动态效果",
+                    "减少页面切换和控件弹跳",
+                    modifier = Modifier.toggleable(
+                        value = appearance.reduceMotion,
+                        role = Role.Switch,
+                        onValueChange = { onChange(appearance.copy(reduceMotion = it)) },
+                    ),
+                ) { AppearanceSwitch(appearance.reduceMotion) }
+            }
+        }
+        item("reading-scale") {
+            GroupHeader("阅读")
+            var draft by remember(appearance.readingScale) { mutableFloatStateOf(appearance.readingScale) }
+            PreferenceGroup {
+                Column(Modifier.padding(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 12.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("正文字号", Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.Medium, color = colors.text)
+                        Text("${(draft * 100).roundToInt()}%", fontSize = 14.sp, color = colors.textSecondary)
+                    }
+                    Slider(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        valueRange = 0.85f..1.4f,
+                        onValueChangeFinished = { onChange(appearance.copy(readingScale = draft)) },
+                        modifier = Modifier.semantics { contentDescription = "正文字号" },
+                    )
+                    Text(
+                        "帖子正文预览",
+                        modifier = Modifier.fillMaxWidth().background(colors.card, Corners.md).padding(14.dp),
+                        color = colors.text,
+                        fontSize = (16 * draft).sp,
+                        lineHeight = (24 * draft).sp,
+                    )
+                }
             }
         }
         item("appearance-bottom") { Spacer(Modifier.height(20.dp)) }
@@ -308,8 +329,9 @@ private fun RowScope.AccentSwatch(name: String, selected: Boolean, sample: Oolon
 @Composable
 internal fun GroupHeader(title: String) {
     Text(
-        title, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 4.dp),
-        fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = LocalOolongColors.current.textSecondary,
+        title, modifier = Modifier.padding(start = 32.dp, end = 16.dp, top = 16.dp, bottom = 8.dp)
+            .semantics { heading() },
+        fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, color = LocalOolongColors.current.textSecondary,
     )
 }
 
@@ -318,7 +340,7 @@ internal fun <T> ChoiceRow(
     title: String,
     selected: T,
     choices: List<Pair<T, String>>,
-    icon: SettingIcon? = null,
+    choiceColor: ((T) -> Color)? = null,
     onSelect: (T) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -333,11 +355,14 @@ internal fun <T> ChoiceRow(
                 indication = PressFeedback.overlay(Corners.md),
                 role = Role.Button,
             ) { expanded = true },
-            icon = icon,
         ) {
             // Oolong anchors the menu to the selected value and arrow at the end of the row.
             Box(Modifier.widthIn(max = trailingWidth)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (choiceColor != null) {
+                        ChoiceSwatch(choiceColor(selected))
+                        Spacer(Modifier.width(8.dp))
+                    }
                     Text(label, Modifier.weight(1f, fill = false), fontSize = 14.sp, color = colors.textSecondary)
                     Spacer(Modifier.width(4.dp))
                     OolongSettingIcon(SettingIcon.Expand, Modifier.size(18.dp), colors.textSecondary)
@@ -351,6 +376,10 @@ internal fun <T> ChoiceRow(
                                     .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                if (choiceColor != null) {
+                                    ChoiceSwatch(choiceColor(value))
+                                    Spacer(Modifier.width(12.dp))
+                                }
                                 Text(
                                     choiceLabel,
                                     Modifier.weight(1f),
@@ -367,6 +396,12 @@ internal fun <T> ChoiceRow(
             }
         }
     }
+}
+
+@Composable
+private fun ChoiceSwatch(color: Color) {
+    Box(Modifier.size(16.dp).background(color, CircleShape)
+        .border(1.dp, LocalOolongColors.current.divider, CircleShape))
 }
 
 @Composable

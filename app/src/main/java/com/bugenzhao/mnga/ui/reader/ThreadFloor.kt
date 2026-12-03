@@ -37,6 +37,8 @@ import androidx.compose.material.Surface
 import androidx.compose.material.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -59,6 +61,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -68,8 +72,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import coil3.compose.SubcomposeAsyncImage
+import com.bugenzhao.mnga.ui.avatar.NgaAvatar
 import com.bugenzhao.mnga.ContentBlock
 import com.bugenzhao.mnga.PostItem
+import com.bugenzhao.mnga.R
 import oolong.core.designsystem.theme.LocalReduceMotion
 import oolong.core.designsystem.theme.PressFeedback
 import oolong.core.designsystem.theme.SmoothCornerShape
@@ -88,6 +94,9 @@ private val BodyToTime = 12.dp
 private val RuleWidth = 1.25.dp
 private const val RuleAlpha = 0.16f
 private val StickyEndGap = 40.dp
+// The original Bebas Regular 2005 file bundled in Oolong, by Ryoichi Tsunekawa.
+// https://github.com/dharmatype/Bebas#license
+private val FloorNumerals = FontFamily(Font(R.font.oolong_bebas))
 
 /** Title and author first, followed by a wider and larger post body. */
 @Composable
@@ -96,6 +105,8 @@ internal fun FirstPostContent(
     post: PostItem?,
     author: String,
     authorAvatar: String,
+    authorId: String,
+    topicId: String,
     postedAt: Long,
     fontScale: Float,
     showImages: Boolean,
@@ -119,10 +130,12 @@ internal fun FirstPostContent(
             Spacer(Modifier.height(14.dp))
         }
         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            AuthorAvatar(
-                name,
+            NgaAvatar(
                 url = avatar.takeIf { showImages },
+                name = name,
+                userId = post?.authorId?.ifBlank { authorId } ?: authorId,
                 modifier = Modifier.size(28.dp).then(authorClick),
+                anonymousScope = topicId,
             )
             Spacer(Modifier.width(8.dp))
             Text(
@@ -155,6 +168,7 @@ internal fun FirstPostContent(
 @Composable
 internal fun ThreadFloor(
     post: PostItem,
+    topicId: String,
     listState: LazyListState,
     key: Any,
     startsRule: Boolean,
@@ -198,6 +212,7 @@ internal fun ThreadFloor(
         }
         FloorBadge(
             post,
+            topicId = topicId,
             onAuthor = if (onAuthor != null) ({ onAuthor(post) }) else null,
             showImages = showImages,
             modifier = Modifier.padding(start = GutterStart, top = FloorTop)
@@ -214,7 +229,9 @@ internal fun ThreadFloor(
 }
 
 @Composable
-private fun FloorBadge(post: PostItem, modifier: Modifier, onAuthor: (() -> Unit)?, showImages: Boolean) {
+private fun FloorBadge(
+    post: PostItem, topicId: String, modifier: Modifier, onAuthor: (() -> Unit)?, showImages: Boolean,
+) {
     val background = MaterialTheme.colors.background
     Box(modifier, contentAlignment = Alignment.TopCenter) {
         Box(contentAlignment = Alignment.BottomCenter) {
@@ -222,7 +239,8 @@ private fun FloorBadge(post: PostItem, modifier: Modifier, onAuthor: (() -> Unit
             val clickable = if (onAuthor == null) Modifier else Modifier.pressScale(press)
                 .clickable(interactionSource = press, indication = PressFeedback.overlay(CircleShape), onClick = onAuthor)
             Box(Modifier.clip(CircleShape).background(background).then(clickable).padding(bottom = 8.dp)) {
-                AuthorAvatar(post.author, post.avatar?.takeIf { showImages }, Modifier.size(FloorAvatarSize))
+                NgaAvatar(post.avatar?.takeIf { showImages }, post.author, post.authorId,
+                    Modifier.size(FloorAvatarSize), anonymousScope = topicId)
             }
             Box(
                 Modifier.widthIn(max = Gutter).background(background, SmoothCornerShape.Capsule)
@@ -235,33 +253,14 @@ private fun FloorBadge(post: PostItem, modifier: Modifier, onAuthor: (() -> Unit
                     modifier = Modifier.semantics { contentDescription = "第 ${post.floor} 楼" },
                     style = TextStyle(
                         color = MaterialTheme.colors.onBackground.copy(alpha = 0.70f),
+                        fontFamily = FloorNumerals,
                         fontSize = 12.sp,
                         lineHeight = 14.sp,
-                        fontWeight = FontWeight.Medium,
                     ),
                     maxLines = 1,
                     autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 12.sp, stepSize = 0.5.sp),
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun AuthorAvatar(author: String, url: String?, modifier: Modifier = Modifier) {
-    Box(
-        modifier.clip(CircleShape).background(MaterialTheme.colors.primary.copy(alpha = 0.12f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            author.trim().take(1).ifBlank { "匿" },
-            color = MaterialTheme.colors.primary,
-            style = TextStyles.label,
-            maxLines = 1,
-        )
-        if (!url.isNullOrBlank()) {
-            AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize())
         }
     }
 }
@@ -286,23 +285,16 @@ private fun PostBody(
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         blocks.forEachIndexed { index, block ->
             when (block) {
-                is ContentBlock.Text -> SelectionContainer { Text(block.text, style = style) }
-                is ContentBlock.Quote -> {
-                    val ink = MaterialTheme.colors.onBackground.copy(alpha = 0.12f)
-                    Row(Modifier.fillMaxWidth()) {
-                        Box {
-                            Text(
-                                block.text,
-                                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 3.dp, bottom = 3.dp),
-                                color = MaterialTheme.colors.onBackground.copy(alpha = 0.75f),
-                                style = style,
-                            )
-                            Canvas(Modifier.matchParentSize()) {
-                                drawLine(ink, Offset(1.dp.toPx(), 0f), Offset(1.dp.toPx(), size.height), 2.dp.toPx())
-                            }
-                        }
-                    }
-                }
+                is ContentBlock.Text -> SelectionContainer { NgaStickerText(block.text, style, spans = block.spans) }
+                is ContentBlock.Quote -> CollapsiblePostBlock(
+                    title = block.title,
+                    body = block.body,
+                    index = index,
+                    quote = true,
+                    style = style,
+                    onImage = onImage,
+                    showImages = showImages,
+                )
                 is ContentBlock.Image -> {
                     val press = remember { MutableInteractionSource() }
                     val shape = SmoothCornerShape(8.dp)
@@ -335,7 +327,7 @@ private fun PostBody(
                 }
                 is ContentBlock.Link -> {
                     val uriHandler = LocalUriHandler.current
-                    Text(
+                    NgaStickerText(
                         block.text,
                         modifier = Modifier.clickable {
                             if (block.url.startsWith("https://") || block.url.startsWith("http://")) {
@@ -346,30 +338,66 @@ private fun PostBody(
                         color = MaterialTheme.colors.primary,
                     )
                 }
-                is ContentBlock.Fold -> {
-                    var expanded by rememberSaveable(index, block.title) { mutableStateOf(false) }
-                    val shape = SmoothCornerShape(8.dp)
-                    Column(Modifier.fillMaxWidth().background(MaterialTheme.colors.primary.copy(alpha = 0.06f), shape)) {
-                        Text(
-                            block.title + if (expanded) "  ⌃" else "  ⌄",
-                            modifier = Modifier.fillMaxWidth().clip(shape)
-                                .clickable(role = Role.Button) { expanded = !expanded }.padding(12.dp),
-                            style = TextStyles.label,
-                            color = MaterialTheme.colors.primary,
-                        )
-                        val body: @Composable () -> Unit = {
-                            SelectionContainer {
-                                Text(block.text, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp), style = style)
-                            }
-                        }
-                        if (LocalReduceMotion.current) {
-                            if (expanded) body()
-                        } else {
-                            AnimatedVisibility(visible = expanded) { body() }
-                        }
-                    }
-                }
+                is ContentBlock.Fold -> CollapsiblePostBlock(
+                    title = block.title,
+                    body = block.body,
+                    index = index,
+                    quote = false,
+                    style = style,
+                    onImage = onImage,
+                    showImages = showImages,
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun CollapsiblePostBlock(
+    title: String,
+    body: List<ContentBlock>,
+    index: Int,
+    quote: Boolean,
+    style: TextStyle,
+    onImage: (String) -> Unit,
+    showImages: Boolean,
+) {
+    var expanded by rememberSaveable(index, title) { mutableStateOf(false) }
+    val shape = SmoothCornerShape(8.dp)
+    val accent = MaterialTheme.colors.primary
+    val ink = MaterialTheme.colors.onBackground
+    val background = if (quote) ink.copy(alpha = 0.055f) else accent.copy(alpha = 0.06f)
+    val hiddenContentAction = if (expanded) "折叠隐藏的内容" else "显示隐藏的内容"
+    Column(Modifier.fillMaxWidth().clip(shape).background(background)) {
+        val toggle = if (body.isNotEmpty()) {
+            Modifier.clickable(
+                role = Role.Button,
+                onClickLabel = if (quote) {
+                    if (expanded) "折叠引用" else "展开引用"
+                } else hiddenContentAction,
+            ) { expanded = !expanded }
+        } else Modifier
+        Row(Modifier.fillMaxWidth().then(toggle).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (quote) title else hiddenContentAction,
+                modifier = Modifier.weight(1f),
+                style = TextStyles.label,
+                color = if (quote) ink.copy(alpha = 0.85f) else accent,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (body.isNotEmpty()) {
+                Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+            }
+        }
+        val content: @Composable () -> Unit = {
+            PostBody(body, style, onImage, showImages, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp))
+        }
+        if (LocalReduceMotion.current) {
+            if (expanded) content()
+        } else {
+            AnimatedVisibility(visible = expanded) { content() }
         }
     }
 }

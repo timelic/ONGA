@@ -14,12 +14,16 @@ enum class DarkBackground { Blue, Grey, Black }
 
 enum class Accent { Black, Blue, Purple, Pink, Red, Green, System }
 
+internal const val DefaultGlassClarity = 0.4f
+private const val DefaultReadingScale = 0.9f
+
 @Immutable
 data class Appearance(
     val mode: ThemeMode = ThemeMode.System,
     val glass: GlassMode = GlassMode.Glass,
+    val glassClarity: Float = DefaultGlassClarity,
     val reduceMotion: Boolean = false,
-    val readingScale: Float = 1f,
+    val readingScale: Float = DefaultReadingScale,
     val accent: Accent = Accent.Black,
     val darkBackground: DarkBackground = DarkBackground.Blue,
 )
@@ -31,8 +35,9 @@ class AppearanceStore(context: Context) {
         Appearance(
             mode = readEnum("mode", ThemeMode.System),
             glass = readEnum("glass", GlassMode.Glass),
+            glassClarity = glassClarity(preferences.getFloat("glassClarity", DefaultGlassClarity)),
             reduceMotion = preferences.getBoolean("reduceMotion", false),
-            readingScale = preferences.getFloat("readingScale", 1f).let(::readingScale),
+            readingScale = preferences.getFloat("readingScale", DefaultReadingScale).let(::readingScale),
             accent = readEnum("accent", Accent.Black),
             darkBackground = readEnum("darkBackground", DarkBackground.Blue),
         ),
@@ -40,12 +45,16 @@ class AppearanceStore(context: Context) {
         private set
 
     fun save(appearance: Appearance) {
-        val updated = appearance.copy(readingScale = readingScale(appearance.readingScale))
+        val updated = appearance.copy(
+            readingScale = readingScale(appearance.readingScale),
+            glassClarity = glassClarity(appearance.glassClarity),
+        )
         if (updated == value) return
         value = updated
         preferences.edit()
             .putString("mode", updated.mode.name)
             .putString("glass", updated.glass.name)
+            .putFloat("glassClarity", updated.glassClarity)
             .putBoolean("reduceMotion", updated.reduceMotion)
             .putFloat("readingScale", updated.readingScale)
             .putString("accent", updated.accent.name)
@@ -59,5 +68,8 @@ class AppearanceStore(context: Context) {
     }
 
     private fun readingScale(scale: Float): Float =
-        if (scale.isFinite()) scale.coerceIn(0.85f, 1.4f) else 1f
+        if (scale.isFinite()) scale.coerceIn(0.85f, 1.4f) else DefaultReadingScale
+
+    private fun glassClarity(value: Float): Float =
+        if (value.isFinite()) value.coerceIn(0f, 1f) else DefaultGlassClarity
 }

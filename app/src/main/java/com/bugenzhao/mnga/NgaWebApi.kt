@@ -96,6 +96,28 @@ internal class NgaWebApi {
         return body
     }
 
+    fun locatePost(postId: String, session: NgaSession?): NgaLink.Thread? {
+        require(postId.matches(WebUserId))
+        val query = encode(mapOf("pid" to postId, "to" to "1"))
+        var url = URL("$Origin/read.php?$query")
+        repeat(3) {
+            val location = requestAt(url, session, null) { connection, status ->
+                if (status in 300..399) connection.getHeaderField("Location")
+                else {
+                    checkStatus(status, session)
+                    null
+                }
+            } ?: return null
+            val next = runCatching { URL(url, location) }.getOrNull() ?: return null
+            if (next.protocol != "https" || next.host.lowercase() !in ReaderRedirectHosts ||
+                next.userInfo != null || next.port !in setOf(-1, 443) || next.path != "/read.php") return null
+            val target = ngaLink(next.toString()) as? NgaLink.Thread
+            if (target?.topicId != null) return target
+            url = next
+        }
+        return null
+    }
+
     private fun fetch(
         path: String,
         parameters: Map<String, String>,
@@ -104,29 +126,7 @@ internal class NgaWebApi {
     ): Pair<Int, String> {
         require(path in WebPaths)
         val query = encode(mapOf("__inchst" to "UTF8") + parameters)
-        val connection = URL("$Origin$path?$query").openConnection() as HttpURLConnection
-        try {
-            connection.instanceFollowRedirects = false
-            connection.connectTimeout = 5_000
-            connection.readTimeout = 10_000
-            connection.useCaches = false
-            connection.requestMethod = "POST"
-            connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-            connection.setRequestProperty("Referer", "$Origin$path")
-            val userAgent = if (path == "/read.php") "NGA_WP_JW/(;WINDOWS)" else "Nga_Official/80024(Android12)"
-            connection.setRequestProperty("User-Agent", userAgent)
-            connection.setRequestProperty("X-User-Agent", userAgent)
-            val fields = form.orEmpty().toMutableMap()
-            if (session != null) {
-                require(session.uid.matches(WebUserId) && session.token.isNotBlank())
-                fields["access_uid"] = session.uid
-                fields["access_token"] = session.token
-            }
-            val payload = encode(fields).toByteArray(Charsets.UTF_8)
-            connection.setFixedLengthStreamingMode(payload.size)
-            connection.outputStream.use { it.write(payload) }
-            val status = connection.responseCode
+        return requestAt(URL("$Origin$path?$query"), session, form) { connection, status ->
             val stream = if (status >= 400) connection.errorStream else connection.inputStream
             val bytes = stream?.use { input ->
                 val output = ByteArrayOutputStream()
@@ -139,7 +139,39 @@ internal class NgaWebApi {
                 }
                 output.toByteArray()
             } ?: ByteArray(0)
-            return status to decode(bytes)
+            status to decode(bytes)
+        }
+    }
+
+    private fun <T> requestAt(
+        url: URL,
+        session: NgaSession?,
+        form: Map<String, String>?,
+        read: (HttpURLConnection, Int) -> T,
+    ): T {
+        val connection = url.openConnection() as HttpURLConnection
+        try {
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 5_000
+            connection.readTimeout = 10_000
+            connection.useCaches = false
+            connection.requestMethod = "POST"
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+            connection.setRequestProperty("Referer", "$Origin${url.path}")
+            val userAgent = if (url.path == "/read.php") "NGA_WP_JW/(;WINDOWS)" else "Nga_Official/80024(Android12)"
+            connection.setRequestProperty("User-Agent", userAgent)
+            connection.setRequestProperty("X-User-Agent", userAgent)
+            val fields = form.orEmpty().toMutableMap()
+            if (session != null) {
+                require(session.uid.matches(WebUserId) && session.token.isNotBlank())
+                fields["access_uid"] = session.uid
+                fields["access_token"] = session.token
+            }
+            val payload = encode(fields).toByteArray(Charsets.UTF_8)
+            connection.setFixedLengthStreamingMode(payload.size)
+            connection.outputStream.use { it.write(payload) }
+            return read(connection, connection.responseCode)
         } catch (_: IOException) {
             throw NgaError("Network Connection", false, "暂时无法连接 NGA，请检查网络后重试。")
         } finally {
@@ -159,6 +191,7 @@ internal class NgaWebApi {
 }
 
 private const val Origin = "https://bbs.nga.cn"
+private val ReaderRedirectHosts = setOf("bbs.nga.cn", "nga.cn", "nga.178.com", "bbs.ngabbs.com", "ngabbs.com", "ngacn.cc")
 private const val MaxResponseBytes = 4 * 1024 * 1024
 private val WebUserId = Regex("[1-9][0-9]*")
 private val WebPaths = setOf("/nuke.php", "/forum.php", "/thread.php", "/read.php", "/post.php")

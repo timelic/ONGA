@@ -2,6 +2,7 @@
 package com.bugenzhao.mnga.ui.chrome
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,15 +30,19 @@ import androidx.compose.material.MaterialTheme
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -55,6 +60,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import com.bugenzhao.mnga.R
 import com.bugenzhao.mnga.ui.discover.ForumIcon
@@ -65,7 +71,7 @@ import oolong.core.designsystem.theme.LocalReduceMotion
 import oolong.core.designsystem.theme.Motion
 import oolong.core.designsystem.theme.SmoothCornerShape
 
-private val TopBarRowHeight = 56.dp
+internal val TopBarRowHeight = 56.dp
 private val TopBarItemHeight = 48.dp
 private val TopBarRowPadding = 16.dp
 private val TopBarEdgeExtend = 24.dp
@@ -94,6 +100,9 @@ fun OolongScaffold(
     titleIcon: String = "",
     scrolledTitle: String = "",
     showTitleIcon: Boolean = titleIcon.isNotBlank(),
+    topBarContent: (@Composable (compactFraction: Float) -> Unit)? = null,
+    holdTopBarGlass: Boolean = false,
+    topBarHideProgress: (() -> Float)? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val state = rememberHazeState()
@@ -106,13 +115,27 @@ fun OolongScaffold(
     val pageScroll = remember(title, selectedTab) { OolongPageScroll() }
     var compactWalk by remember(title, selectedTab) { mutableFloatStateOf(0f) }
     val revealPx = with(density) { TopBarEdgeReveal.toPx().coerceAtLeast(1f) }
-    val edgeStrength = remember(pageScroll, revealPx) { { pageScroll.reveal(revealPx) } }
+    val scrollEdge = remember(pageScroll, revealPx) { { pageScroll.reveal(revealPx) } }
+    var settledEdge by remember(pageScroll) { mutableFloatStateOf(0f) }
+    LaunchedEffect(scrollEdge, holdTopBarGlass, topBarContent != null) {
+        if (topBarContent != null && !holdTopBarGlass) {
+            snapshotFlow { scrollEdge() }.collect { settledEdge = it }
+        }
+    }
+    // Keep the outgoing backdrop through the horizontal gesture, then hand off to the new page.
+    val heldEdge by animateFloatAsState(
+        if (holdTopBarGlass) settledEdge else 0f,
+        animationSpec = if (holdTopBarGlass) snap() else Motion.fadeOut(),
+        label = "横滑顶部模糊",
+    )
+    val edgeStrength = remember(scrollEdge) { { maxOf(scrollEdge(), heldEdge) } }
     val rollStart = with(density) { TitleRollStart.toPx() }
     val rollDistance = with(density) { TitleRollDistance.toPx().coerceAtLeast(1f) }
     val titleRoll = remember(pageScroll, rollStart, rollDistance) {
         { pageScroll.reveal(rollDistance, start = rollStart, fallback = 0f) }
     }
     val compactPx = with(density) { AutoCompactDistance.toPx() }
+    val reduceMotion = LocalReduceMotion.current
     val scroll = remember(title, selectedTab, compactPx) {
         object : NestedScrollConnection {
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
@@ -125,7 +148,7 @@ fun OolongScaffold(
         }
     }
     val fraction by animateFloatAsState(
-        if (tabs && !LocalReduceMotion.current && compactWalk >= compactPx) 1f else 0f,
+        if (tabs && !reduceMotion && compactWalk >= compactPx) 1f else 0f,
         animationSpec = Motion.snap(),
         label = "导航栏收起",
     )
@@ -148,25 +171,41 @@ fun OolongScaffold(
                     }
                 }
                 Box(modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter)) {
+                    val hideProgress = topBarHideProgress?.invoke()?.coerceIn(0f, 1f) ?: 0f
                     Box(modifier = Modifier
                         .fillMaxWidth()
-                        .height(top + TopBarRowHeight + TopBarEdgeExtend)
-                        .topBarGlass(edgeStrength))
+                        .height(top + lerp(TopBarRowHeight + TopBarEdgeExtend, 16.dp, hideProgress))
+                        .topBarGlass(edgeStrength, stableBlur = topBarContent != null))
 
                     Column(
                         Modifier.fillMaxWidth().windowInsetsPadding(
                             systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                         ),
                     ) {
-                        OolongTitleRow(
-                            title = title,
-                            titleIcon = titleIcon,
-                            showTitleIcon = showTitleIcon,
-                            scrolledTitle = scrolledTitle,
-                            titleRoll = titleRoll,
-                            onBack = onBack,
-                            actions = actions,
-                        )
+                        if (topBarContent == null) {
+                            if (hideProgress < 1f) {
+                                Box(Modifier.fillMaxWidth().clipToBounds()) {
+                                    Box(Modifier.graphicsLayer {
+                                        alpha = 1f - hideProgress
+                                        if (!reduceMotion) translationY = -TopBarRowHeight.toPx() * hideProgress
+                                    }) {
+                                        OolongTitleRow(
+                                            title = title,
+                                            titleIcon = titleIcon,
+                                            showTitleIcon = showTitleIcon,
+                                            scrolledTitle = scrolledTitle,
+                                            titleRoll = titleRoll,
+                                            onBack = onBack,
+                                            actions = actions,
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Box(Modifier.fillMaxWidth().height(TopBarRowHeight), contentAlignment = Alignment.Center) {
+                                topBarContent(fraction.coerceIn(0f, 1f))
+                            }
+                        }
                     }
                 }
                 if (tabs) {
@@ -259,8 +298,9 @@ private fun OolongTopBarTitle(
             heading,
             titleIcon,
             showTitleIcon && !threadHeading,
-            reader = !threadHeading,
+            reader = true,
             modifier = accessible,
+            threadTitle = threadHeading,
         )
         return
     }
@@ -285,7 +325,8 @@ private fun OolongTopBarTitle(
             scrolledTitle,
             "",
             false,
-            reader = false,
+            reader = true,
+            threadTitle = true,
             modifier = Modifier.graphicsLayer {
                 val fraction = progress()
                 translationY = travel * (1f - fraction)
@@ -302,7 +343,18 @@ private fun ForumTitle(
     showIcon: Boolean,
     reader: Boolean,
     modifier: Modifier,
+    threadTitle: Boolean = false,
 ) {
+    val headingStyle = MaterialTheme.typography.h6
+    val shadow = if (threadTitle) {
+        val tint = if (MaterialTheme.colors.isLight) Color.White else Color.Black
+        Shadow(color = tint.copy(alpha = 0.84f), blurRadius = with(LocalDensity.current) { 4.dp.toPx() })
+    } else headingStyle.shadow
+    val style = if (reader) headingStyle.copy(
+        fontSize = 15.sp, lineHeight = 19.sp,
+        fontWeight = if (threadTitle) FontWeight.Bold else FontWeight.SemiBold,
+        shadow = shadow,
+    ) else headingStyle.copy(fontWeight = FontWeight.Bold)
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         if (showIcon) {
             ForumIcon(icon, DockedAvatarSize)
@@ -311,10 +363,8 @@ private fun ForumTitle(
         Text(
             text = title,
             modifier = Modifier.weight(1f, fill = false),
-            style = MaterialTheme.typography.h6,
-            fontSize = if (reader) 15.sp else MaterialTheme.typography.h6.fontSize,
-            fontWeight = if (reader) FontWeight.SemiBold else FontWeight.Bold,
-            maxLines = 1,
+            style = style,
+            maxLines = if (threadTitle) 2 else 1,
             overflow = TextOverflow.Ellipsis,
         )
     }

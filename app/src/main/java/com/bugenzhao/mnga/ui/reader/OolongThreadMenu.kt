@@ -14,11 +14,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.Icon
-import androidx.compose.material.IconButton
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.Text
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PersonOutline
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
@@ -42,6 +40,8 @@ import oolong.core.designsystem.theme.TextStyles
 import oolong.core.designsystem.theme.pressScale
 
 private val TileHeight = 72.dp
+private val MenuTopPadding = 12.dp
+internal val ThreadMenuContentHeight = TileHeight + MenuTopPadding
 private val TileShape = SmoothCornerShape(14.dp)
 
 @Composable
@@ -53,12 +53,12 @@ internal fun OolongThreadMenu(
     reversed: Boolean,
     onReverse: (() -> Unit)?,
     onShare: () -> Unit,
-    onClose: () -> Unit,
+    enabled: Boolean,
 ) {
-    Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
+    Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = MenuTopPadding)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (onAuthorOnlyChange != null) {
-                MenuTile("只看楼主", Icons.Default.PersonOutline, authorOnly, Role.Switch) {
+                MenuTile("只看楼主", Icons.Default.PersonOutline, authorOnly, Role.Switch, enabled) {
                     onAuthorOnlyChange(!authorOnly)
                 }
             }
@@ -68,17 +68,13 @@ internal fun OolongThreadMenu(
                     image = if (favorited) Icons.Default.Star else Icons.Default.StarOutline,
                     checked = favorited,
                     role = Role.Switch,
+                    enabled = enabled,
                     onClick = onFavorite,
                 )
             }
-            MenuTile("分享", Icons.Default.Share, onClick = onShare)
+            MenuTile("分享", Icons.Default.Share, enabled = enabled, onClick = onShare)
             if (onReverse != null) {
-                MenuTile("倒序浏览", Icons.Default.SwapVert, reversed, Role.Switch, onClick = onReverse)
-            }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            IconButton(onClick = onClose) {
-                Icon(Icons.Default.Close, "关闭更多")
+                MenuTile("倒序浏览", Icons.Default.SwapVert, reversed, Role.Switch, enabled, onClick = onReverse)
             }
         }
     }
@@ -90,6 +86,7 @@ private fun RowScope.MenuTile(
     image: ImageVector,
     checked: Boolean = false,
     role: Role = Role.Button,
+    enabled: Boolean,
     onClick: () -> Unit,
 ) {
     val ink = MaterialTheme.colors.onSurface
@@ -99,12 +96,13 @@ private fun RowScope.MenuTile(
     val content by animateColorAsState(if (checked) accent else ink, Motion.snap(), label = "tileContent")
     val press = remember { MutableInteractionSource() }
     val action = if (role == Role.Switch) {
-        Modifier.toggleable(checked, press, PressFeedback.overlay(TileShape), role = role) { onClick() }
+        Modifier.toggleable(checked, press, PressFeedback.overlay(TileShape), enabled = enabled, role = role) { onClick() }
     } else {
         Modifier.clickable(
             interactionSource = press,
             indication = PressFeedback.overlay(TileShape),
             role = role,
+            enabled = enabled,
             onClick = onClick,
         )
     }

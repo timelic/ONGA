@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.text.BasicTextField
@@ -40,6 +41,7 @@ import androidx.compose.material.Text
 import androidx.compose.material.TextButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -55,7 +57,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -67,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
+import androidx.compose.ui.zIndex
 import com.bugenzhao.mnga.ui.chrome.oolongFloatingGlass
 import oolong.core.designsystem.theme.LocalReduceMotion
 import oolong.core.designsystem.theme.Motion
@@ -80,10 +87,12 @@ private val ReplySideMargin = 16.dp
 private val ReplyBottomMargin = 8.dp
 internal val ReplyChromeBarHeight = ReplyCapsuleHeight + ReplyBottomMargin * 2
 private val ComposerCorner = 24.dp
+private val MenuWidth = 420.dp
 
 @Composable
 internal fun ReaderReplyChrome(
     opened: Boolean,
+    placeholder: String,
     draft: String,
     onDraft: (String) -> Unit,
     onOpen: (() -> Unit)?,
@@ -141,42 +150,50 @@ internal fun ReaderReplyChrome(
     ) {
         val actionsAtRest = ReplyCapsuleHeight
         val grow = menuOpen.coerceIn(0f, 1f)
-        val actionWidth = lerp(actionsAtRest.coerceAtMost(maxWidth), 308.dp.coerceAtMost(maxWidth), grow)
+        val dissolve = (grow * 1.4f).coerceIn(0f, 1f)
+        val menuWidth = MenuWidth.coerceAtMost(maxWidth)
+        val actionWidth = lerp(actionsAtRest.coerceAtMost(maxWidth), menuWidth, grow)
+        val actionHeight = ReplyCapsuleHeight + ThreadMenuContentHeight * grow
         val actionShape = SmoothCornerShape(26.dp)
         if (!opened && open < 0.01f) {
-            AnimatedContent(
-                targetState = more,
-                modifier = Modifier.width(actionWidth).align(Alignment.BottomEnd)
-                    .oolongFloatingGlass(actionShape)
-                    .clip(actionShape),
-                transitionSpec = {
-                    (fadeIn(Motion.fadeIn()) togetherWith fadeOut(Motion.fadeOut()))
-                        .using(SizeTransform(clip = true) { _, _ ->
-                            if (reduceMotion) snap() else if (targetState) Motion.morph() else Motion.dismiss()
-                        })
-                },
-                contentAlignment = Alignment.BottomEnd,
-                label = "more tools",
-            ) { showing ->
-                if (showing) {
-                    OolongThreadMenu(
-                        authorOnly, onAuthorOnlyChange, favorited, onFavorite,
-                        reversed, onReverse, onShare, onClose = { onMore(false) },
-                    )
-                } else {
+            Box(
+                Modifier.align(Alignment.BottomEnd).width(actionWidth).height(actionHeight)
+                    .oolongFloatingGlass(actionShape).clip(actionShape),
+            ) {
+                if (more || grow > 0f) {
                     Box(
-                        Modifier.fillMaxWidth().height(ReplyCapsuleHeight),
-                        contentAlignment = Alignment.Center,
+                        Modifier.align(Alignment.BottomEnd).padding(bottom = ReplyCapsuleHeight)
+                            .wrapContentSize(Alignment.BottomEnd, unbounded = true)
+                            .width(menuWidth).graphicsLayer { alpha = grow },
                     ) {
-                        IconButton(onClick = { onMore(true) }) {
-                            Icon(Icons.Default.MoreVert, "更多")
-                        }
+                        OolongThreadMenu(
+                            authorOnly, onAuthorOnlyChange, favorited, onFavorite,
+                            reversed, onReverse, onShare, enabled = more,
+                        )
+                    }
+                }
+            }
+            // Both icons share a fixed anchor while the glass expands behind them.
+            Box(Modifier.align(Alignment.BottomEnd).size(actionsAtRest), contentAlignment = Alignment.Center) {
+                IconButton(
+                    onClick = { onMore(!more) },
+                    modifier = Modifier.semantics { contentDescription = if (more) "关闭更多" else "更多" },
+                ) {
+                    Box(Modifier.size(24.dp)) {
+                        Icon(Icons.Default.MoreVert, null, Modifier.graphicsLayer {
+                            alpha = 1f - grow
+                            if (!reduceMotion) rotationZ = 90f * grow
+                        })
+                        Icon(Icons.Default.Close, null, Modifier.graphicsLayer {
+                            alpha = grow
+                            if (!reduceMotion) rotationZ = -45f * (1f - grow)
+                        })
                     }
                 }
             }
         }
 
-        if (onOpen != null && (!more || opened)) {
+        if (onOpen != null && (dissolve < 1f || opened)) {
             val compactWidth = (maxWidth - actionsAtRest - 8.dp).coerceAtLeast(0.dp)
             val width = lerp(compactWidth, maxWidth, progress)
             val radius = lerp(ReplyCapsuleHeight / 2, ComposerCorner, progress)
@@ -186,6 +203,8 @@ internal fun ReaderReplyChrome(
             AnimatedContent(
                 targetState = opened,
                 modifier = Modifier.align(Alignment.BottomStart).width(width)
+                    .zIndex(-1f)
+                    .graphicsLayer { alpha = if (opened) 1f else 1f - dissolve }
                     .oolongFloatingGlass(shape)
                     .clip(shape),
                 transitionSpec = {
@@ -199,19 +218,34 @@ internal fun ReaderReplyChrome(
             ) { editing ->
                 if (editing) {
                     InlineReplyEditor(
-                        draft, onDraft, closeEditor, onSend, sending, error, confirmSend,
+                        placeholder, draft, onDraft, closeEditor, onSend, sending, error, confirmSend,
                         active = opened,
                     )
                 } else {
                     val saved = draft.isNotBlank()
                     Row(
                         modifier = Modifier.height(ReplyCapsuleHeight).fillMaxWidth()
-                            .clickable(role = Role.Button, onClickLabel = "回复主题", onClick = onOpen)
+                            .clickable(
+                                enabled = !more && dissolve == 0f,
+                                role = Role.Button,
+                                onClickLabel = "回复主题",
+                                onClick = onOpen,
+                            )
                             .padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = if (saved) "草稿  " + draft.trim().replace('\n', ' ') else "评论一番",
+                            modifier = Modifier.graphicsLayer {
+                                if (!reduceMotion && dissolve > 0f) {
+                                    val scale = 1f - 0.25f * dissolve
+                                    scaleX = scale
+                                    scaleY = scale
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                    val radiusPx = 6.dp.toPx() * dissolve
+                                    renderEffect = BlurEffect(radiusPx, radiusPx, TileMode.Decal)
+                                }
+                            },
                             style = TextStyles.label,
                             color = MaterialTheme.colors.onSurface.copy(alpha = 0.65f),
                             maxLines = 1,
@@ -226,6 +260,7 @@ internal fun ReaderReplyChrome(
 
 @Composable
 private fun InlineReplyEditor(
+    placeholder: String,
     draft: String,
     onDraft: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -299,7 +334,7 @@ private fun InlineReplyEditor(
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopStart) {
                     if (draft.isEmpty()) {
                         Text(
-                            "回复楼主",
+                            placeholder,
                             color = MaterialTheme.colors.onSurface.copy(alpha = 0.55f),
                             style = TextStyles.body,
                         )

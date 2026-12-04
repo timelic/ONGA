@@ -3,6 +3,7 @@ package com.bugenzhao.mnga
 import com.bugenzhao.mnga.auth.NgaSession
 import org.json.JSONArray
 import org.json.JSONObject
+import org.jsoup.parser.Parser
 import org.w3c.dom.Element
 
 internal class NgaWebActions(private val web: NgaWebApi) {
@@ -41,14 +42,25 @@ internal class NgaWebActions(private val web: NgaWebApi) {
         web.request("/nuke.php", topicFavorite(action), session, mapOf(idKey to topic.id, "folder" to folder))
     }
 
-    fun reply(session: NgaSession, topic: TopicItem, content: String) {
-        require(topic.id.matches(PositiveId) && content.isNotBlank())
-        val editor = mapOf("action" to "reply", "tid" to topic.id, "pid" to "0")
-        web.requestXml("/post.php", editor, session)
+    fun vote(session: NgaSession, key: PostVoteKey, vote: PostVote): Int {
+        require(key.topicId.matches(PositiveId) && (key.postId == "0" || key.postId.matches(PositiveId)))
+        require(vote != PostVote.None)
+        val response = web.request("/nuke.php", mapOf(
+            "__lib" to "topic_recommend", "__act" to "add",
+            "tid" to key.topicId, "pid" to key.postId, "value" to vote.value.toString(),
+        ), session)
+        return postVoteDelta(response, vote)
+    }
 
-        // This endpoint accepts the reply settings and UTF-8 content as query parameters.
+    fun reply(session: NgaSession, topic: TopicItem, postId: String, content: String) {
+        require(topic.id.matches(PositiveId) && content.isNotBlank())
+        require(postId == "0" || postId.matches(PositiveId))
+        val editor = mapOf("action" to "reply", "tid" to topic.id, "pid" to postId)
+        val context = web.requestXml("/post.php", editor, session)
+        val body = replyBody(postId, context.childText("content"), content)
+
         // After submission, a connection or parsing error cannot establish whether NGA posted the reply.
-        val submit = editor + mapOf("step" to "2", "post_content" to encodeReply(content))
+        val submit = editor + mapOf("step" to "2", "post_content" to encodeReply(body))
         val response = try {
             web.requestXml("/post.php", submit, session)
         } catch (failure: NgaError) {
@@ -69,6 +81,18 @@ internal class NgaWebActions(private val web: NgaWebApi) {
         val ForumFavorite = mapOf("__lib" to "forum_favor2", "__act" to "forum_favor")
         val ReplySuccess = listOf("完毕", "发帖成功", "回帖成功", "回复成功")
     }
+}
+
+internal fun postVoteDelta(response: JSONObject, vote: PostVote): Int {
+    val data = response.opt("data")
+    fun number(index: Int): Int? = when (data) {
+        is JSONObject -> data.optString(index.toString()).toIntOrNull()
+        is JSONArray -> data.optString(index).toIntOrNull()
+        else -> null
+    }
+    val delta = number(1) ?: number(0)
+    return delta?.takeIf { it == vote.value || it == -vote.value || it == vote.value * 2 }
+        ?: throw NgaError("Vote Outcome Unknown", false, "暂时无法确认投票结果，请重新打开帖子查看。")
 }
 
 private fun JSONObject.favoriteRows(): List<JSONObject> {
@@ -95,6 +119,13 @@ private fun Element.childText(name: String): String {
         if (child.tagName == name) return child.textContent.trim()
     }
     return ""
+}
+
+internal fun replyBody(postId: String, editorContent: String, draft: String): String {
+    if (postId == "0") return draft
+    if (editorContent.isBlank()) throw NgaError("NGA", false, "暂时无法读取此楼层的回复信息，请重试。")
+    val header = Parser.unescapeEntities(editorContent.decodeNgaEmojiEntities(), false)
+    return header.trimEnd() + "\n\n" + draft
 }
 
 private fun encodeReply(content: String): String = buildString(content.length) {

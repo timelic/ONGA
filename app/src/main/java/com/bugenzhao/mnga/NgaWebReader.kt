@@ -197,6 +197,7 @@ private data class WebPost(
     val time: Long,
     val body: String,
     val attachments: List<String>,
+    val votes: PostVotes,
 )
 
 private data class WebThread(
@@ -227,7 +228,8 @@ private fun Element.toThread(source: TopicItem, requestedPage: Int, author: WebT
         if (it.value("tid") != source.id || floor < 0 || !id.matches(WebFloorId)) webReaderError()
         WebPost(id, floor, it.value("authorid"), it.value("postdatetimestamp").toLongOrNull() ?: 0,
             it.child("content")?.textContent.orEmpty(),
-            it.child("attachs")?.elements().orEmpty().mapNotNull { node -> webAttachment(node.value("attachurl")) })
+            it.child("attachs")?.elements().orEmpty().mapNotNull { node -> webAttachment(node.value("attachurl")) },
+            PostVotes(netScore = it.value("score").toIntOrNull()))
     }
     return WebThread(topic, data.value("authorid"), posts, users, rows, pages, requestedPage.coerceAtMost(pages),
         data.value("author").decodeWebText()).toThreadPage(source, requestedPage, author)
@@ -268,6 +270,7 @@ private fun WebThread.toThreadPage(source: TopicItem, wanted: Int, author: WebTh
             avatar = user?.avatar?.let(::safeAvatar)?.takeUnless { hidden },
             postedAt = it.time,
             authorId = it.uid.takeIf { id -> !hidden && id.matches(PositiveWebId) }.orEmpty(),
+            votes = it.votes,
         )
     }.distinctBy(PostItem::id).sortedBy(PostItem::floor)
     val merged = source.copy(
@@ -352,7 +355,9 @@ private fun String.toHtmlThread(source: TopicItem, requestedPage: Int): ThreadPa
             .filter { "ubbcode.attach.load" in it && "postattach$floor" in it }
             .flatMap { AttachmentUrl.findAll(it) }
             .mapNotNull { webAttachment(it.groupValues[2].jsUnescape()) }.toList()
-        WebPost(id, floor, args[13].jsLiteral(), args[14].jsLiteral().toLongOrNull() ?: 0, body, attachments)
+        val scores = args.getOrNull(15)?.jsLiteral().orEmpty().split(',')
+        WebPost(id, floor, args[13].jsLiteral(), args[14].jsLiteral().toLongOrNull() ?: 0, body, attachments,
+            PostVotes(netScore = scores.getOrNull(1)?.trim()?.toIntOrNull()))
     }
     val subject = document.getElementById("currentTopicName")?.text().orEmpty().ifBlank {
         document.getElementById("postsubject0")?.text().orEmpty()

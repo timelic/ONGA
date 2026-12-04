@@ -43,8 +43,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bugenzhao.mnga.ContentBlock
+import com.bugenzhao.mnga.FloorFocus
 import com.bugenzhao.mnga.PostItem
+import com.bugenzhao.mnga.PostVote
+import com.bugenzhao.mnga.PostVotes
 import com.bugenzhao.mnga.TopicItem
+import com.bugenzhao.mnga.ui.chrome.TopBarRowHeight
 import com.bugenzhao.mnga.ui.chrome.oolongGlassContent
 import com.bugenzhao.mnga.ui.chrome.oolongPageScroll
 import kotlinx.coroutines.flow.first
@@ -56,8 +61,18 @@ import kotlin.math.roundToInt
 // Adapted from HuanCheng65/Oolong (GPL-3.0), caaa39ef.
 // ThreadList.kt (first post, reply header and keyed floors),
 // ReplyChrome.kt (bottom capsule and its 52dp/16dp/8dp spacing).
+private const val ReplyHeaderKey = "reply-header"
+private const val ReplyHeaderIndex = 1
+
+internal fun LazyListState.replyHeaderHideProgress(): Float {
+    val header = layoutInfo.visibleItemsInfo.firstOrNull { it.key == ReplyHeaderKey }
+    if (header == null) return if (firstVisibleItemIndex > ReplyHeaderIndex) 1f else 0f
+    // Offset zero is where the header meets the bottom of the reserved top bar.
+    return (-header.offset.toFloat() / header.size.coerceAtLeast(1)).coerceIn(0f, 1f)
+}
+
 @Composable
-fun OolongThread(
+internal fun OolongThread(
     topic: TopicItem,
     posts: List<PostItem>,
     loading: Boolean,
@@ -66,15 +81,21 @@ fun OolongThread(
     onRetry: () -> Unit,
     scroll: LazyListState,
     padding: PaddingValues,
+    topBarHideProgress: () -> Float,
+    votesFor: (PostItem) -> PostVotes,
+    votePending: (PostItem) -> Boolean,
+    onVote: (PostItem, PostVote) -> Unit,
     fontScale: Float = 1f,
     authorOnly: Boolean = false,
     onAuthorOnlyChange: ((Boolean) -> Unit)? = null,
     onReply: (() -> Unit)? = null,
+    onFloorReply: (PostItem) -> Unit,
     onAuthor: ((PostItem) -> Unit)? = null,
     favorited: Boolean = false,
     onFavorite: (() -> Unit)? = null,
     showImages: Boolean = true,
     replyOpen: Boolean = false,
+    replyAuthor: String? = null,
     draft: String = "",
     onDraft: (String) -> Unit = {},
     onDismissReply: () -> Unit = {},
@@ -89,6 +110,9 @@ fun OolongThread(
     loadMoreError: String? = null,
     reversed: Boolean = false,
     onReverse: (() -> Unit)? = null,
+    onLink: (ContentBlock.Link) -> Unit,
+    floorFocus: FloorFocus? = null,
+    onPostFocused: (FloorFocus) -> Unit = {},
 ) {
     val firstPost = remember(posts, reversed) { posts.firstOrNull { !reversed && it.floor == 0 } }
     val replies = remember(posts, firstPost) {
@@ -119,6 +143,8 @@ fun OolongThread(
         bottom = padding.calculateBottomPadding() + (if (showChrome) ReplyChromeBarHeight else 0.dp) + 8.dp,
     )
     val reduceMotion = LocalReduceMotion.current
+    val topBarHeightPx = with(LocalDensity.current) { TopBarRowHeight.toPx() }
+    val avatarStickOffset = { -(topBarHeightPx * topBarHideProgress()).roundToInt() }
     val capsuleTravel = with(LocalDensity.current) {
         (ReplyChromeBarHeight + padding.calculateBottomPadding()).toPx()
     }
@@ -144,8 +170,25 @@ fun OolongThread(
             }
         }
     }
+    val onFocused by rememberUpdatedState(onPostFocused)
+    LaunchedEffect(floorFocus, scroll) {
+        val focus = floorFocus ?: return@LaunchedEffect
+        val postId = focus.postId
+        val index = if (firstPost?.id == postId) 0 else {
+            val reply = replies.indexOfFirst { it.id == postId }
+            if (reply < 0) return@LaunchedEffect
+            reply + 2
+        }
+        try {
+            snapshotFlow { scroll.layoutInfo.totalItemsCount }.first { it > index }
+            if (focus.smooth && !reduceMotion) scroll.animateScrollToItem(index)
+            else scroll.scrollToItem(index)
+        } finally {
+            onFocused(focus)
+        }
+    }
     val loadMore by rememberUpdatedState(onLoadMore)
-    val allowAppend = onLoadMore != null && hasMore && !loading && !loadingMore &&
+    val allowAppend = onLoadMore != null && floorFocus == null && hasMore && !loading && !loadingMore &&
         loadMoreError == null && error == null
     LaunchedEffect(allowAppend, scroll, replies.size) {
         if (allowAppend) {
@@ -201,11 +244,17 @@ fun OolongThread(
                             fontScale = fontScale,
                             showImages = showImages,
                             onImage = { image = it },
+                            onLink = onLink,
                             onAuthor = onLeadAuthor,
+                            votes = {
+                                firstPost?.let { post ->
+                                    FloorVoteActions(votesFor(post), votePending(post)) { onVote(post, it) }
+                                }
+                            },
                         )
                     }
                 }
-                item(key = "reply-header") {
+                item(key = ReplyHeaderKey) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -227,12 +276,16 @@ fun OolongThread(
                         topicId = topic.id,
                         listState = scroll,
                         key = "floor-${post.id}",
+                        stickyTopOffset = avatarStickOffset,
                         startsRule = index == 0,
                         endsRule = index == replies.lastIndex,
                         fontScale = fontScale,
                         showImages = showImages,
                         onImage = { image = it },
+                        onLink = onLink,
                         onAuthor = authorAction.takeIf { onAuthor != null || onProfile != null && post.authorId.isNotBlank() },
+                        onReply = { onFloorReply(post) },
+                        votes = { FloorVoteActions(votesFor(post), votePending(post)) { onVote(post, it) } },
                     )
                 }
                 when {
@@ -279,6 +332,7 @@ fun OolongThread(
         if (showChrome) {
             ReaderReplyChrome(
                 opened = replyOpen,
+                placeholder = replyAuthor?.let { "回复$it" } ?: "回复楼主",
                 draft = draft,
                 onDraft = onDraft,
                 onOpen = onReply,

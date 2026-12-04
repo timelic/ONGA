@@ -227,7 +227,7 @@ private fun Shape.circular(): RoundedCornerShape = when (this) {
 
 @OptIn(ExperimentalHazeApi::class)
 @Composable
-internal fun Modifier.topBarGlass(shown: () -> Float): Modifier {
+internal fun Modifier.topBarGlass(shown: () -> Float, stableBlur: Boolean = false): Modifier {
     val background = MaterialTheme.colors.background
     val source = LocalGlassSource.current
     val solid = source == null || tier() == Tier.Solid
@@ -236,7 +236,7 @@ internal fun Modifier.topBarGlass(shown: () -> Float): Modifier {
     var height by remember { mutableIntStateOf(0) }
     val measured = onSizeChanged { height = it.height }
     val clear by remember(shown) { derivedStateOf { shown() == 0f } }
-    if (clear) return measured
+    if (clear && !stableBlur) return measured
 
     // Port Oolong's measured fade: blur stays full beside the title and fades only as it
     // reaches the lower 48 dp. The last 16 dp mask it into the sharp content.
@@ -263,14 +263,23 @@ internal fun Modifier.topBarGlass(shown: () -> Float): Modifier {
         val stop = if (height > 0) (handOffPixels / height).coerceIn(0f, 1f) else 0f
         Brush.verticalGradient(0f to Color.Black, 1f - stop to Color.Black, 1f to Color.Transparent)
     }
-    val style = remember(background, progressive, handOff, shown, frost) {
+    val tintAlpha = (0.5f * frost).coerceAtMost(0.92f)
+    val tint = remember(background, tintAlpha) { HazeColorEffect.tint(scrollEdgeTint(background, tintAlpha)) }
+    val style = remember(background, progressive, handOff, shown, frost, stableBlur, tint) {
         HazeBlurStyle {
             backgroundColor(background)
-            blurRadius(12.dp * strength * frost)
             noiseFactor(0f)
             progressive(progressive)
             mask(handOff)
-            colorEffects(listOf(HazeColorEffect.tint(scrollEdgeTint(background, (0.5f * frost).coerceAtMost(0.92f) * strength))))
+            if (stableBlur) {
+                // Keep the blur attached and reuse one kernel while the feed scrolls underneath it.
+                blurRadius(12.dp * frost)
+                colorEffects(listOf(tint))
+                alpha(strength)
+            } else {
+                blurRadius(12.dp * strength * frost)
+                colorEffects(listOf(HazeColorEffect.tint(scrollEdgeTint(background, tintAlpha * strength))))
+            }
         }
     }
     return measured.hazeBlur(

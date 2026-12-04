@@ -399,7 +399,7 @@ internal fun ForumIcon(url: String, size: Dp, shape: Shape = CircleShape) {
                 painterResource(R.drawable.nga_default_forum_icon),
                 contentDescription = null,
                 tint = LocalOolongColors.current.accent,
-                modifier = Modifier.fillMaxSize(0.74f),
+                modifier = Modifier.fillMaxSize(0.90f),
             )
         }
         if (url.isNotBlank()) {

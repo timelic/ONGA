@@ -1,42 +1,72 @@
 # 栖帖 · NGA
 
-栖帖是一个安卓 NGA 客户端。界面以 Oolong 为起点，沿用四栏浮动导航、版面首页、主题卡片、阅读页和外观设置。Android 代码直连 NGA，支持官方 App 接口和 NGA 网页接口。
+栖帖是一个 Android NGA 第三方客户端。界面基于 Oolong 的设计组件，论坛数据通过 NGA 的 App 和网页接口获取。当前项目版本为 0.9.3，支持 Android 8.0（API 26）及以上。
 
-- 版面页采用两列布局和可横滑的分类区，支持最近访问、收藏版面和搜索。版面主题列表接近底部时自动加载下一页，右上角可以搜索当前版面。列表配图取自列表响应，滑动或停留期间没有首帖补图请求。热帖和版面列表缺少头像时，单独查询可见作者的头像。
-- 消息页显示互动通知、已识别的系统通知和私信。未识别类型保留在「其他」，通知的已读状态按账号保存。
-- 阅读页连续追加楼层，支持只看楼主、倒序、收藏、分享和常见富文本样式。引用与回复卡片默认折叠。在「阅读与数据」可以调整详情来源和清理缓存。
-- 我的页面包含账号资料、默认收藏夹、浏览历史及设置。
+## 功能
+
+- **版面和热帖**：浏览分类、收藏版面、查看最近访问。版面帖子列表向下滚动时自动加载，支持全站搜索和版面内搜索。
+- **阅读和回复**：帖子楼层连续加载，支持只看楼主、倒序、收藏和分享。正文可显示 NGA 表情、图片及常见 HTML、BBCode 样式，引用默认折叠。回复发送前可选择确认。
+- **消息和个人资料**：查看互动通知、已识别的系统通知、私信及用户资料。未识别的通知类型显示在「其他」。
+- **历史和离线阅读**：浏览历史及已读取的普通楼层缓存在本机，按账号隔离。网络不可用时，可打开已缓存的内容。
+- **外观**：支持浅色、深色、主题色、玻璃材质与通透度、减弱动态效果和正文字号设置。
+
+帖子列表只展示列表接口返回的配图。列表缺少作者头像时，客户端查询可见作者的头像。用户没有头像或图片加载失败时，使用本机 DiceBear Rings 图案。
+
+## 登录与数据
+
+从应用内打开 NGA 官方登录页，登录成功后验证会话。会话通过 Android 密钥库加密，保存在应用私有目录。浏览历史、阅读缓存和通知的已读状态也保存在本机。
+
+「阅读与数据」提供帖子图片、列表预览、发送前确认、详情接口优先级及缓存清理设置。清理缓存保留登录态，同时清除本机浏览历史和阅读缓存。
 
 ## NGA 接口
 
-| 功能 | 接口或数据来源 |
+| 功能 | 数据来源 |
 | --- | --- |
-| 登录 | `bbs.nga.cn` 官方网页，会话用 Android 密钥库加密保存，兼容旧版登录态 |
-| 热帖 | `nuke.php` 的 `load_topic/load_topic_reply_ladder2`，失败后可从多个版面读列表并按回复数排序 |
+| 登录 | `bbs.nga.cn` 官方网页，通过版面收藏接口验证会话 |
+| 热帖 | `nuke.php` 的 `load_topic/load_topic_reply_ladder2`，失败时读取多个版面列表并按回复数排序 |
 | 版面分类 | `app_api.php` 的 `home/category` |
-| 版面帖子列表与主题搜索 | 优先 App 的 `subject/list` 和 `subject/search`，可回退至 `thread.php` |
-| 版面搜索 | 优先 App 的 `forum/search`，可回退至 `forum.php` |
+| 版面帖子与主题搜索 | 优先使用 App 的 `subject/list` 和 `subject/search`，可回退至 `thread.php` |
+| 版面搜索 | 优先使用 App 的 `forum/search`，可回退至 `forum.php` |
 | 版面收藏 | `nuke.php` 的 `forum_favor2` |
-| 收藏帖与默认收藏夹 | `thread.php` 读取收藏帖，`nuke.php` 的 `topic_favor_v2` 读取默认收藏夹及增删收藏 |
-| 帖子详情、只看楼主 | 默认 `app_api.php` 的 `post/list`，包括匿名楼主筛选。网页模式和兼容回退使用 `read.php` |
-| 回帖 | `post.php`，先取编辑上下文再提交 |
+| 收藏帖与默认收藏夹 | `thread.php` 和 `nuke.php` 的 `topic_favor_v2` |
+| 帖子详情及只看楼主 | 优先使用 App 的 `post/list`，网页模式和兼容回退使用 `read.php` |
+| 回帖 | `post.php`，先获取编辑上下文，再提交回复 |
 | 用户资料和头像 | `nuke.php` 的 `ucp/get` 和 `ucp/get_avatar` |
-| 通知 | `nuke.php` 的 `noti/get_all`，已读状态保存在本机 |
-| 私信列表与详情 | `nuke.php` 的 `message/message`，分别使用 `act=list` 和 `act=read` |
-| 浏览历史、离线阅读 | 栖帖本机保存，按账号隔离。升级保留栖帖已经保存的历史与楼层缓存，旧 MNGA 缓存随升级清理 |
+| 通知 | `nuke.php` 的 `noti/get_all` |
+| 私信 | `nuke.php` 的 `message/message`，使用 `act=list` 和 `act=read` |
 
-## 构建环境
+## 构建
 
-使用 JDK 17 和 Android SDK 37.1 运行 `./gradlew :app:assembleDebug`。应用支持 Android 8.0 及以上。
+需要 JDK 17 和 Android SDK 37.1。项目使用 Gradle Wrapper。
 
-内测签名由环境变量 `NGA_PILOT_SIGNING_PASSWORD` 和 Gradle 参数 `-PpilotKeystore=/path/to/key.p12` 提供，签名别名为 `eval`。用同一包名和签名覆盖安装，可以沿用原安装的加密会话。
+```bash
+./gradlew :app:assembleDebug
+```
 
-## 源码来源
+默认应用 ID 为 `local.mnga.login`。开发版 APK 位于 `app/build/outputs/apk/debug/`。
 
-- 默认头像使用 DiceBear Rings 11.2.0 的离线图案，按账号稳定选取。https://www.dicebear.com/styles/rings/
-- Oolong `caaa39ef`，GPL-3.0。设计组件及相关版权声明见 `app/src/main/java/oolong/` 和 `LICENSE`。https://github.com/HuanCheng65/Oolong
-- MNGA `f65afa9` 的接口实现经作者授权参考。客户端随包携带曾由 MNGA 整理的 NGA 表情和默认版面图标。https://github.com/BugenZhao/MNGA
+内测包可以使用指定的 PKCS#12 密钥签名，密钥别名为 `eval`。
 
-NGA 社区内容由 NGA 提供。登录使用 `bbs.nga.cn` 的官方网页，会话保存在当前安装的应用私有目录。
+```bash
+export NGA_PILOT_SIGNING_PASSWORD='密钥库密码'
+./gradlew :app:assembleRelease -PpilotKeystore=/path/to/key.p12
+```
 
-楼层数字使用 Oolong 随附的 Bebas 字体，作者 Ryoichi Tsunekawa。https://github.com/dharmatype/Bebas#license
+Release APK 位于 `app/build/outputs/apk/release/`。使用相同的应用 ID 和签名覆盖安装，可以沿用原安装中的会话和本机数据。
+
+## 项目结构
+
+- `app/src/main/java/com/bugenzhao/mnga/` 包含 NGA 接口、数据模型、本机缓存和应用状态。
+- `app/src/main/java/com/bugenzhao/mnga/ui/` 包含版面、阅读、搜索、设置和头像组件。
+- `app/src/main/java/oolong/` 包含移植的 Oolong 设计系统代码。
+- `app/src/main/assets/` 包含离线表情和默认头像资源。
+- `tools/generate-rings.mjs` 用于生成 DiceBear Rings 离线图案包，依赖及用法写在脚本开头。
+
+## 来源与许可
+
+- Oolong `caaa39ef`，GPL-3.0。相关版权声明见设计组件源码和项目 `LICENSE`。https://github.com/HuanCheng65/Oolong
+- MNGA `f65afa9` 的接口实现经作者授权参考，应用包含其整理的 NGA 表情和默认版面图标。https://github.com/BugenZhao/MNGA
+- 默认头像使用 DiceBear Rings 11.2.0 的离线图案，资源声明见 `app/src/main/assets/dicebear/NOTICE`。https://www.dicebear.com/styles/rings/
+- 楼层数字使用 Oolong 随附的 Bebas 字体，作者为 Ryoichi Tsunekawa。https://github.com/dharmatype/Bebas#license
+
+NGA 社区内容由 NGA 提供。

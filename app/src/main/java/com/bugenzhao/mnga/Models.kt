@@ -21,6 +21,14 @@ data class TopicItem(
     val anonymousAuthor: Boolean = false,
 )
 
+internal enum class HotChannel(val label: String, val category: Int) {
+    Recommended("推荐", 0),
+    Blizzard("暴雪", 1),
+    Console("主机", 2),
+    Mobile("手游", 3),
+    Players("玩家", 4),
+}
+
 enum class NoticeKind { Interaction, System, Private }
 
 data class NoticeItem(
@@ -47,6 +55,29 @@ data class NgaProfile(
 data class NgaConversation(val id: String, val title: String, val summary: String, val unread: Boolean = false)
 data class NgaMessage(val id: String, val author: String, val text: String, val publishedAt: Long = 0)
 
+enum class PostVote(internal val value: Int) { None(0), Like(1), Dislike(-1) }
+
+data class PostVotes(
+    val likes: Int? = null,
+    val dislikes: Int? = null,
+    val mine: PostVote = PostVote.None,
+    val netScore: Int? = null,
+)
+
+internal fun PostVotes.afterVote(vote: PostVote, delta: Int): PostVotes {
+    val removed = delta == -vote.value
+    val switched = delta == vote.value * 2
+    val change = if (removed) -1 else 1
+    return PostVotes(
+        likes = likes?.let { (it + if (vote == PostVote.Like) change else if (switched) -1 else 0).coerceAtLeast(0) },
+        dislikes = dislikes?.let { (it + if (vote == PostVote.Dislike) change else if (switched) -1 else 0).coerceAtLeast(0) },
+        mine = if (removed) PostVote.None else vote,
+        netScore = netScore?.plus(delta),
+    )
+}
+
+internal data class PostVoteKey(val topicId: String, val postId: String)
+
 data class PostItem(
     val id: String,
     val floor: Int,
@@ -55,16 +86,21 @@ data class PostItem(
     val avatar: String? = null,
     val postedAt: Long = 0L,
     val authorId: String = "",
+    val votes: PostVotes = PostVotes(),
 )
 
 enum class PostTextFormat { Bold, Italic, Underline, Strike, Superscript, Subscript, Code, Color, Size }
 
 data class PostTextSpan(val start: Int, val end: Int, val format: PostTextFormat, val value: String = "")
 
+internal const val OriginalFloorLabel = "查看原楼层"
+
 sealed interface ContentBlock {
     data class Text(val text: String, val spans: List<PostTextSpan> = emptyList()) : ContentBlock
     data class Quote(val title: String, val body: List<ContentBlock>) : ContentBlock
     data class Image(val url: String) : ContentBlock
-    data class Link(val text: String, val url: String) : ContentBlock
+    data class Link(val text: String, val url: String) : ContentBlock {
+        internal val isOriginalFloor: Boolean get() = text == OriginalFloorLabel
+    }
     data class Fold(val title: String, val body: List<ContentBlock>) : ContentBlock
 }

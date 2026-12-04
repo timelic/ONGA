@@ -28,10 +28,18 @@ internal data class ForumView(
     val loading: Boolean = false,
     val error: String? = null,
     val retryRefresh: Boolean = true,
+    val returnThread: ThreadView? = null,
+    val linkedFromSearch: Int? = null,
 )
+
+internal data class FloorFocus(val postId: String, val smooth: Boolean = false)
 
 internal data class ThreadView(
     val topic: TopicItem,
+    val navigationId: Int,
+    val previous: ThreadView? = null,
+    val link: NgaLink.Thread? = null,
+    val floorFocus: FloorFocus? = null,
     val posts: List<PostItem> = emptyList(),
     val initialPage: Int = 1,
     val loadedPage: Int = 0,
@@ -50,6 +58,16 @@ internal data class ThreadView(
 
 internal enum class ExtraPage { Settings, Appearance, Reading, Favorites, History, Search }
 
+internal data class HotFeedView(
+    val items: List<TopicItem> = emptyList(),
+    val page: Int = 0,
+    val hasMore: Boolean = false,
+    val loading: Boolean = false,
+    val loadingMore: Boolean = false,
+    val error: String? = null,
+    val appendError: String? = null,
+)
+
 internal data class Rows<T>(
     val values: List<T> = emptyList(),
     val loading: Boolean = false,
@@ -64,12 +82,16 @@ internal data class ConversationView(
     val id: String, val title: String, val messages: Rows<NgaMessage> = Rows(loading = true),
 )
 
+internal data class ReplyTarget(val postId: String, val author: String)
+
 internal data class ReaderState(
     val groups: List<ForumGroup> = emptyList(),
     val homeLoading: Boolean = true,
     val homeError: String? = null,
     val forums: List<ForumView> = emptyList(),
     val thread: ThreadView? = null,
+    val changedVotes: Map<PostVoteKey, PostVotes> = emptyMap(),
+    val pendingVotes: Set<PostVoteKey> = emptySet(),
     val signedIn: Boolean = false,
     val loginVisible: Boolean = false,
     val loginChecking: Boolean = false,
@@ -77,7 +99,8 @@ internal data class ReaderState(
     val tab: Int = 0,
     val extra: ExtraPage? = null,
     val returnsToSettings: Boolean = false,
-    val hot: Rows<TopicItem> = Rows(),
+    val hotChannel: HotChannel = HotChannel.Recommended,
+    val hotFeeds: Map<HotChannel, HotFeedView> = emptyMap(),
     val alerts: Rows<NoticeItem> = Rows(),
     val conversations: Rows<NgaConversation> = Rows(),
     val conversation: ConversationView? = null,
@@ -96,11 +119,18 @@ internal data class ReaderState(
     val busyAction: Boolean = false,
     val message: String? = null,
     val replying: Boolean = false,
-    val draft: String = "",
+    val replyTarget: ReplyTarget? = null,
+    val replyDrafts: Map<String, String> = emptyMap(),
     val replyError: String? = null,
 ) {
-    val searchVisible: Boolean get() = extra == ExtraPage.Search &&
-        (forums.isEmpty() || searchScope?.key == forums.lastOrNull()?.forum?.key)
+    val draft: String get() = replyDrafts[replyTarget?.postId ?: "0"].orEmpty()
+
+    val searchVisible: Boolean
+        get() {
+            val forum = forums.lastOrNull()
+            return extra == ExtraPage.Search && forum?.linkedFromSearch != searchGeneration &&
+                (forum == null || searchScope?.key == forum.forum.key)
+        }
 }
 
 internal class ReaderViewModel(application: Application) : AndroidViewModel(application) {
@@ -111,12 +141,14 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     private val mutable = MutableStateFlow(ReaderState(recentForums = restoreRecentForums()))
     val state = mutable.asStateFlow()
 
+    private var nextThreadId = 0
     private var initialized = false
     private var homeJob: Job? = null
     private var forumJob: Job? = null
     private var threadJob: Job? = null
+    private val voteJobs = mutableMapOf<PostVoteKey, Job>()
     private var authJob: Job? = null
-    private var hotJob: Job? = null
+    private val hotJobs = mutableMapOf<HotChannel, Job>()
     private var noticesJob: Job? = null
     private var boardsJob: Job? = null
     private var collectionJob: Job? = null
@@ -172,13 +204,20 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    fun openForum(forum: ForumItem) {
-        if (mutable.value.forums.lastOrNull()?.forum?.key == forum.key) return
+    fun openForum(forum: ForumItem) = openForum(forum, returnThread = null)
+
+    private fun openForum(forum: ForumItem, returnThread: ThreadView?) {
+        if (returnThread == null && state.value.forums.lastOrNull()?.forum?.key == forum.key) return
+        if (returnThread != null) threadJob?.cancel()
         stopEnriching()
         forumJob?.cancel()
         val recent = (listOf(forum) + state.value.recentForums).distinctBy(ForumItem::key).take(20)
         saveRecentForums(recent)
-        update { it.copy(forums = it.forums + ForumView(forum), thread = null, recentForums = recent) }
+        update {
+            val view = ForumView(forum, returnThread = returnThread,
+                linkedFromSearch = it.searchGeneration.takeIf { _ -> returnThread != null })
+            it.copy(forums = it.forums + view, thread = null, recentForums = recent)
+        }
         loadTopics(refresh = true)
     }
 
@@ -232,8 +271,59 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
             return
         }
         threadJob?.cancel()
-        update { it.copy(thread = ThreadView(topic), replying = false, draft = "", replyError = null) }
+        val thread = ThreadView(topic, ++nextThreadId)
+        update { it.copy(thread = thread, replying = false, replyTarget = null, replyDrafts = emptyMap(), replyError = null) }
         loadThread()
+    }
+
+    fun openPostLink(navigationId: Int, block: ContentBlock.Link): Boolean {
+        val link = ngaLink(block.url) ?: return false
+        val source = state.value.thread?.takeIf { it.navigationId == navigationId } ?: return true
+        when (link) {
+            is NgaLink.Thread -> {
+                val postId = link.postId
+                val sameTopic = link.topicId == null || link.topicId == source.topic.id
+                val loadedPost = postId != null && sameTopic && source.posts.any { it.id == postId }
+                if (block.isOriginalFloor && sameTopic && postId != null) {
+                    if (loadedPost) {
+                        replaceThread(navigationId) { it.copy(floorFocus = FloorFocus(postId, smooth = true)) }
+                    } else {
+                        loadThread(floorLink = link)
+                    }
+                } else {
+                    threadJob?.cancel()
+                    val previous = source.copy(loading = false, loadingMore = false, floorFocus = null)
+                    val topic = source.topic.takeIf { link.topicId == it.id }
+                        ?: TopicItem(link.topicId.orEmpty(), "", "", 0)
+                    val target = topic.copy(accessCode = link.accessCode.ifBlank { topic.accessCode })
+                    val id = ++nextThreadId
+                    val destination = if (loadedPost) {
+                        previous.copy(navigationId = id, previous = previous, floorFocus = postId?.let(::FloorFocus))
+                    } else {
+                        ThreadView(target, id, previous = previous, link = link, initialPage = link.page ?: 1)
+                    }
+                    update { it.copy(thread = destination, replying = false, replyTarget = null, replyDrafts = emptyMap(), replyError = null) }
+                    if (!loadedPost) loadThread()
+                }
+            }
+            is NgaLink.Forum -> {
+                val current = state.value
+                val forum = (current.groups.asSequence().flatMap { it.forums.asSequence() } +
+                    current.favoriteForums.values.asSequence() + current.recentForums.asSequence())
+                    .firstOrNull { it.key == link.key }
+                    ?: ForumItem(link.key, "NGA 版面")
+                openForum(forum, source.copy(loading = false, loadingMore = false))
+            }
+            is NgaLink.User -> openPerson(link.id)
+        }
+        return true
+    }
+
+    fun finishPostJump(navigationId: Int, focus: FloorFocus) = update { state ->
+        val thread = state.thread
+        if (thread?.navigationId == navigationId && thread.floorFocus == focus) {
+            state.copy(thread = thread.copy(floorFocus = null))
+        } else state
     }
 
     fun retryThread() = loadThread()
@@ -251,30 +341,36 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
 
     private fun resetThread(view: ThreadView) {
         threadJob?.cancel()
-        replaceThread(view.topic.id) {
-            view.copy(initialPage = 1, loadedPage = 0, pages = 1, posts = emptyList(),
+        replaceThread(view.navigationId) {
+            view.copy(initialPage = 1, link = null, floorFocus = null, loadedPage = 0, pages = 1, posts = emptyList(),
                 loading = false, loadingMore = false, cached = false, error = null, loadMoreError = null)
         }
         loadThread()
     }
 
-    private fun loadThread(append: Boolean = false) {
+    private fun loadThread(append: Boolean = false, floorLink: NgaLink.Thread? = null) {
         val view = state.value.thread ?: return
-        if (view.loading || view.loadingMore || (append && !view.hasMore)) return
+        if (floorLink == null && (view.loading || view.loadingMore || (append && !view.hasMore))) return
+        if (floorLink != null) threadJob?.cancel()
         val requestedPage = when {
             !append -> view.initialPage
             view.reversed -> view.loadedPage - 1
             else -> view.loadedPage + 1
         }
-        replaceThread(view.topic.id) { current ->
+        replaceThread(view.navigationId) { current ->
             current.copy(loading = !append, loadingMore = append, error = null, loadMoreError = null)
         }
         threadJob = viewModelScope.launch {
             try {
                 val preferWeb = reading.value.preferWeb
                 var page = requestedPage
-                var result = repo.thread(view.topic, page, preferWeb, view.authorOnly)
-                if (!append && view.reversed && result.pages > page) {
+                val target = floorLink ?: view.link.takeUnless { append }
+                val linkedTopic = if (floorLink != null) {
+                    view.topic.copy(accessCode = floorLink.accessCode.ifBlank { view.topic.accessCode })
+                } else view.topic
+                var result = if (target != null) loadLinkedThread(linkedTopic, target, preferWeb)
+                    else repo.thread(view.topic, page, preferWeb, view.authorOnly)
+                if (target == null && !append && view.reversed && result.pages > page) {
                     page = result.pages
                     result = repo.thread(view.topic, page, preferWeb, view.authorOnly)
                 }
@@ -283,31 +379,69 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
                         else result.actualPage > view.loadedPage || result.pages <= view.loadedPage
                     if (!advanced) throw NgaError("NGA", false, "NGA 返回了重复的楼层页，请重试。")
                 }
-                replaceThread(view.topic.id) { current ->
+                val crossTopic = floorLink != null && result.topic?.let { it.id != view.topic.id } == true
+                val nextNavigation = if (crossTopic) ++nextThreadId else view.navigationId
+                if (crossTopic) update { it.copy(replyTarget = null, replyDrafts = emptyMap(), replyError = null) }
+                val topicId = result.topic?.id ?: view.topic.id
+                val refreshedVotes = result.posts.mapTo(mutableSetOf()) { PostVoteKey(topicId, it.id) }
+                if (!result.cached) update { state ->
+                    state.copy(changedVotes = state.changedVotes - (refreshedVotes - state.pendingVotes))
+                }
+                replaceThread(view.navigationId) { current ->
                     val actual = result.topic
-                    val anonymous = actual?.anonymousAuthor == true || current.topic.anonymousAuthor
-                    val topic = if (actual == null) current.topic else current.topic.copy(
-                        title = actual.title, author = actual.author, replies = actual.replies,
-                        authorId = if (anonymous) "" else actual.authorId.ifBlank { current.topic.authorId },
-                        authorAvatar = if (anonymous) "" else actual.authorAvatar.ifBlank { current.topic.authorAvatar },
+                    val sourceTopic = if (crossTopic) requireNotNull(actual) else current.topic
+                    val anonymous = actual?.anonymousAuthor == true || sourceTopic.anonymousAuthor
+                    val topic = if (actual == null) sourceTopic else sourceTopic.copy(
+                        id = actual.id, title = actual.title, author = actual.author, replies = actual.replies,
+                        accessCode = actual.accessCode.ifBlank { sourceTopic.accessCode },
+                        authorId = if (anonymous) "" else actual.authorId.ifBlank { sourceTopic.authorId },
+                        authorAvatar = if (anonymous) "" else actual.authorAvatar.ifBlank { sourceTopic.authorAvatar },
                         anonymousAuthor = anonymous,
-                        favored = current.topic.favored || (!append && current.loadedPage == 0 && actual.favored),
-                        forumName = actual.forumName.ifBlank { current.topic.forumName },
+                        favored = sourceTopic.favored || (!append && current.loadedPage == 0 && actual.favored),
+                        forumName = actual.forumName.ifBlank { sourceTopic.forumName },
                     )
-                    val rows = if (view.reversed) result.posts.asReversed() else result.posts
+                    val destination = if (crossTopic) {
+                        ThreadView(topic, nextNavigation, previous = view.copy(loading = false, loadingMore = false, floorFocus = null))
+                    } else current
+                    val rows = if (destination.reversed) result.posts.asReversed() else result.posts
                     val previous = if (append) current.posts else emptyList()
-                    current.copy(topic = topic, posts = (previous + rows).distinctBy(PostItem::id),
-                        loadedPage = result.actualPage, pages = result.pages,
+                    destination.copy(topic = topic, posts = (previous + rows).distinctBy(PostItem::id),
+                        initialPage = if (floorLink != null) result.actualPage else destination.initialPage,
+                        authorOnly = floorLink == null && destination.authorOnly,
+                        loadedPage = result.actualPage, pages = result.pages, link = null,
+                        floorFocus = target?.postId?.let(::FloorFocus) ?: current.floorFocus,
                         cached = result.cached || (append && current.cached), loading = false, loadingMore = false)
                 }
             } catch (failure: Exception) {
                 if (failure is CancellationException) throw failure
-                replaceThread(view.topic.id) { it.copy(loading = false, loadingMore = false,
-                    error = if (append) null else message(failure),
+                replaceThread(view.navigationId) { it.copy(loading = false, loadingMore = false,
+                    error = if (append || floorLink != null) null else message(failure),
                     loadMoreError = if (append) message(failure) else null) }
+                if (floorLink != null && state.value.thread?.navigationId == view.navigationId) {
+                    update { it.copy(message = message(failure)) }
+                }
                 handleExpired(failure)
             }
         }
+    }
+
+    private suspend fun loadLinkedThread(topic: TopicItem, link: NgaLink.Thread, preferWeb: Boolean): ThreadPage {
+        val postId = link.postId
+        if (postId == null) return repo.thread(topic, link.page ?: 1, preferWeb)
+        if (link.topicId != null && (link.page != null || postId == "0")) {
+            val page = repo.thread(topic, if (postId == "0") 1 else requireNotNull(link.page), preferWeb)
+            if (page.posts.any { it.id == postId }) return page
+        }
+        if (postId != "0") {
+            val location = repo.locatePost(postId)
+            val tid = location?.topicId
+            if (tid != null && (link.topicId == null || link.topicId == tid)) {
+                val destination = if (topic.id == tid) topic else TopicItem(tid, "", "", 0, accessCode = link.accessCode)
+                val page = repo.thread(destination, location.page ?: 1, preferWeb)
+                if (page.posts.any { it.id == postId }) return page
+            }
+        }
+        throw NgaError("NGA", false, "未能找到原楼层，可能已删除或暂无查看权限。")
     }
 
     fun showLogin() {
@@ -359,17 +493,22 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         if (authJob?.isActive == true) return
         forumJob?.cancel()
         threadJob?.cancel()
+        voteJobs.values.forEach(Job::cancel)
+        voteJobs.clear()
         stopEnriching()
-        for (job in listOf(hotJob, noticesJob, boardsJob, collectionJob, historyJob, searchJob,
+        hotJobs.values.forEach(Job::cancel)
+        hotJobs.clear()
+        for (job in listOf(noticesJob, boardsJob, collectionJob, historyJob, searchJob,
             meJob, personJob, conversationsJob, conversationJob)) job?.cancel()
         update {
             it.copy(
-                hot = Rows(), alerts = Rows(), favoriteForums = Rows(), favorites = Rows(),
+                hotFeeds = emptyMap(), alerts = Rows(), favoriteForums = Rows(), favorites = Rows(),
                 myProfile = null, person = null, conversations = Rows(), conversation = null, topicAvatars = emptyMap(),
                 history = Rows(), searchForums = Rows(), searchTopics = Rows(), recentForums = emptyList(),
                 forums = it.forums.map { view -> ForumView(view.forum) },
                 thread = null,
-                replying = false, draft = "", replyError = null,
+                changedVotes = emptyMap(), pendingVotes = emptySet(),
+                replying = false, replyTarget = null, replyDrafts = emptyMap(), replyError = null,
                 loginChecking = true,
                 signedIn = false,
                 loginVisible = openLogin,
@@ -404,7 +543,8 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
             snapshot.replying -> dismissReply()
             snapshot.thread != null -> {
                 threadJob?.cancel()
-                update { it.copy(thread = null) }
+                update { it.copy(thread = snapshot.thread.previous) }
+                if (state.value.thread?.let { it.posts.isEmpty() && it.error == null } == true) loadThread()
             }
             snapshot.searchVisible -> {
                 searchJob?.cancel()
@@ -416,9 +556,11 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
                 forumJob?.cancel()
                 update { current ->
                     val forums = current.forums.dropLast(1)
-                    current.copy(forums = forums.map { it.copy(loading = false) })
+                    current.copy(forums = forums.map { it.copy(loading = false) },
+                        thread = current.forums.lastOrNull()?.returnThread)
                 }
-                if (mutable.value.forums.lastOrNull()?.page == 0) refreshTopics()
+                if (state.value.thread?.let { it.posts.isEmpty() && it.error == null } == true) loadThread()
+                if (state.value.thread == null && state.value.forums.lastOrNull()?.page == 0) refreshTopics()
             }
             snapshot.extra != null -> update {
                 it.copy(extra = if (it.returnsToSettings) ExtraPage.Settings else null, returnsToSettings = false)
@@ -455,10 +597,48 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
-    fun loadHot(force: Boolean = false) {
-        if (!initialized || !state.value.signedIn || hotJob?.isActive == true || (!force && state.value.hot.loaded)) return
-        hotJob = fetchRows({ it.hot }, { state, rows -> state.copy(hot = rows) }, repo::hotTopics)
+    fun selectHotChannel(channel: HotChannel) {
+        if (state.value.hotChannel == channel) return
+        stopEnriching()
+        update { it.copy(hotChannel = channel) }
+        loadHot()
     }
+
+    fun loadHot(force: Boolean = false) = loadHotPage(state.value.hotChannel, refresh = true, force = force)
+
+    fun appendHot(channel: HotChannel) {
+        val current = state.value
+        if (current.tab != 1 || current.hotChannel != channel || current.thread != null ||
+            current.person != null || current.extra != null) return
+        loadHotPage(channel, refresh = false)
+    }
+
+    private fun loadHotPage(channel: HotChannel, refresh: Boolean, force: Boolean = false) {
+        val current = state.value
+        val feed = current.hotFeeds[channel] ?: HotFeedView()
+        if (!initialized || !current.signedIn || hotJobs[channel]?.isActive == true) return
+        if (refresh && !force && feed.page > 0) return
+        if (!refresh && !feed.hasMore) return
+        val page = if (refresh) 1 else feed.page + 1
+        replaceHotFeed(channel, feed.copy(loading = true, loadingMore = !refresh, error = null, appendError = null))
+        hotJobs[channel] = viewModelScope.launch {
+            try {
+                val result = repo.hotTopics(channel, page)
+                val items = if (refresh) result.items else (feed.items + result.items).distinctBy(TopicItem::id)
+                replaceHotFeed(channel, HotFeedView(items, page,
+                    hasMore = result.hasMore && (refresh || items.size > feed.items.size)))
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                replaceHotFeed(channel, feed.copy(loading = false, loadingMore = false,
+                    error = if (refresh) message(failure) else null,
+                    appendError = if (refresh) null else message(failure)))
+                handleExpired(failure)
+            }
+        }
+    }
+
+    private fun replaceHotFeed(channel: HotChannel, feed: HotFeedView) =
+        update { it.copy(hotFeeds = it.hotFeeds + (channel to feed)) }
 
     fun loadNotices(force: Boolean = false) {
         if (!state.value.signedIn || noticesJob?.isActive == true || (!force && state.value.alerts.loaded)) return
@@ -537,10 +717,11 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     fun toggleTopic(topic: TopicItem) {
         if (!state.value.signedIn) { showLogin(); return }
         if (state.value.busyAction) return
-        val add = !(state.value.thread?.topic?.favored ?: topic.favored)
+        val view = state.value.thread?.takeIf { it.topic.id == topic.id } ?: return
+        val add = !view.topic.favored
         runAction(if (add) "已收藏帖子" else "已取消收藏帖子") {
             repo.setFavoriteTopic(topic, add)
-            replaceThread(topic.id) { it.copy(topic = it.topic.copy(favored = add)) }
+            replaceThread(view.navigationId) { it.copy(topic = it.topic.copy(favored = add)) }
             update { it.copy(favorites = Rows()) }
         }
     }
@@ -567,7 +748,8 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         threadJob?.cancel()
         val page = notice.page.coerceAtLeast(1)
         val topic = TopicItem(id = id, title = notice.title, author = "", replies = 0)
-        update { it.copy(thread = ThreadView(topic, initialPage = page)) }
+        val thread = ThreadView(topic, ++nextThreadId, initialPage = page)
+        update { it.copy(thread = thread, replying = false, replyTarget = null, replyDrafts = emptyMap(), replyError = null) }
         loadThread()
     }
 
@@ -650,6 +832,11 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
+    fun enrichHotAuthors(channel: HotChannel, topics: List<TopicItem>) {
+        val current = state.value
+        if (current.tab == 1 && current.hotChannel == channel && current.extra == null) enrichVisible(topics)
+    }
+
     fun enrichVisible(topics: List<TopicItem>) {
         val current = state.value
         if (!initialized || !current.signedIn || current.thread != null || current.person != null || current.loginVisible) return
@@ -682,25 +869,69 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         avatarJobs.clear()
     }
 
-    fun beginReply() {
-        if (!state.value.signedIn) { showLogin(); return }
-        if (state.value.thread != null) update { it.copy(replying = true, replyError = null) }
+    fun voteOnFloor(navigationId: Int, postId: String, vote: PostVote) {
+        val state = state.value
+        val thread = state.thread?.takeIf { it.navigationId == navigationId } ?: return
+        if (!state.signedIn) { showLogin(); return }
+        val post = thread.posts.firstOrNull { it.id == postId } ?: return
+        val key = PostVoteKey(thread.topic.id, postId)
+        if (key in state.pendingVotes) return
+        val before = state.changedVotes[key] ?: post.votes
+        update { it.copy(pendingVotes = it.pendingVotes + key) }
+        voteJobs[key] = viewModelScope.launch {
+            try {
+                val result = repo.vote(key, before, vote)
+                update { it.copy(changedVotes = it.changedVotes + (key to result)) }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                update { it.copy(message = message(failure)) }
+                handleExpired(failure)
+            } finally {
+                update { it.copy(pendingVotes = it.pendingVotes - key) }
+                voteJobs.remove(key)
+            }
+        }
     }
 
-    fun changeDraft(draft: String) = update { it.copy(draft = draft.take(12_000)) }
+    fun beginReply() {
+        val current = state.value
+        if (current.thread == null || current.busyAction) return
+        if (!current.signedIn) { showLogin(); return }
+        val target = current.replyTarget.takeIf { current.draft.isNotBlank() }
+        update { it.copy(replying = true, replyTarget = target, replyError = null) }
+    }
+
+    fun beginFloorReply(navigationId: Int, postId: String) {
+        val current = state.value
+        val thread = current.thread?.takeIf { it.navigationId == navigationId } ?: return
+        if (current.busyAction) return
+        val post = thread.posts.firstOrNull { it.id == postId && it.floor > 0 } ?: return
+        if (!current.signedIn) { showLogin(); return }
+        val target = ReplyTarget(post.id, post.author.ifBlank { "该楼层" })
+        update { it.copy(replying = true, replyTarget = target, replyError = null) }
+    }
+
+    fun changeDraft(draft: String) = update {
+        val key = it.replyTarget?.postId ?: "0"
+        it.copy(replyDrafts = if (draft.isEmpty()) it.replyDrafts - key else it.replyDrafts + (key to draft.take(12_000)))
+    }
+
     fun dismissReply() {
         if (!state.value.busyAction) update { it.copy(replying = false, replyError = null) }
     }
 
     fun sendReply() {
-        val thread = state.value.thread ?: return
-        val draft = state.value.draft.trim()
-        if (draft.isEmpty() || state.value.busyAction || !state.value.replying) return
+        val current = state.value
+        val thread = current.thread ?: return
+        val postId = current.replyTarget?.postId ?: "0"
+        val draft = current.draft.trim()
+        if (draft.isEmpty() || current.busyAction || !current.replying) return
         update { it.copy(busyAction = true, replyError = null) }
         viewModelScope.launch {
             try {
-                repo.reply(thread.topic, draft)
-                update { it.copy(replying = false, draft = "", message = "回复已发送") }
+                repo.reply(thread.topic, postId, draft)
+                update { it.copy(replying = false, replyTarget = null,
+                    replyDrafts = it.replyDrafts - postId, message = "回复已发送") }
             } catch (failure: Exception) {
                 if (failure is CancellationException) throw failure
                 update { it.copy(replyError = message(failure)) }
@@ -771,9 +1002,9 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         if (current?.forum?.key == key) it.copy(forums = it.forums.dropLast(1) + change(current)) else it
     }
 
-    private fun replaceThread(id: String, change: (ThreadView) -> ThreadView) = update {
+    private fun replaceThread(id: Int, change: (ThreadView) -> ThreadView) = update {
         val current = it.thread
-        if (current?.topic?.id == id) it.copy(thread = change(current)) else it
+        if (current?.navigationId == id) it.copy(thread = change(current)) else it
     }
 
     private fun update(change: (ReaderState) -> ReaderState) = mutable.update(change)

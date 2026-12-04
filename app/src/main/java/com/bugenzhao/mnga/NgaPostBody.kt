@@ -5,7 +5,6 @@ import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
 import org.jsoup.parser.Parser
-import java.net.URI
 
 private val BreakTag = Regex("""\[stripbr\]""", RegexOption.IGNORE_CASE)
 private val PostTag = Regex("""\[(/?)([a-zA-Z*][a-zA-Z0-9_]*)(?:[= ]([^\[\]\r\n]*))?\]""")
@@ -21,6 +20,7 @@ private val Tags = FormatTags.keys + setOf(
 private val ReplyPrefix = Regex("""^(?:Reply\s+to\b|Post\s+by\b|(?:回复|引用自|引用|发表自)(?=[\s:：]))\s*[:：]?\s*""", RegexOption.IGNORE_CASE)
 private val InlineReplyPrefix = Regex("""^(?:Reply\s+to\b|回复(?=[\s:：]))\s*[:：]?\s*""", RegexOption.IGNORE_CASE)
 private val ReplyDate = Regex("""\s*[（(]\d{4}[-/]\d{1,2}[-/]\d{1,2}[^)）]*[)）].*$""")
+private val BareUrl = Regex("""https?://[A-Za-z0-9%/._~?=&+#:@!;$'()*,-]+""", RegexOption.IGNORE_CASE)
 private val Number = Regex("""[0-9]+""")
 private val AnonymousAlias = Regex("""#anony_[a-f0-9]{32}""", RegexOption.IGNORE_CASE)
 private const val MaxNesting = 36
@@ -83,16 +83,33 @@ private class PostBodyParser(private val source: String) {
             styles.forEach { ranges += PostTextSpan(offset, text.length, it.format, it.value) }
         }
         fun flush() {
-            val leading = text.indexOfFirst { !it.isWhitespace() }
-            if (leading >= 0) {
-                val trailing = text.indexOfLast { !it.isWhitespace() } + 1
-                val adjusted = ranges.mapNotNull { span ->
-                    val from = maxOf(leading, span.start)
-                    val to = minOf(trailing, span.end)
-                    span.copy(start = from - leading, end = to - leading).takeIf { from < to }
+            fun addText(from: Int, end: Int) {
+                val value = text.substring(from, end)
+                val first = value.indexOfFirst { !it.isWhitespace() }
+                if (first < 0) return
+                val start = from + first
+                val last = from + value.indexOfLast { !it.isWhitespace() } + 1
+                val spans = ranges.mapNotNull { span ->
+                    val startOffset = maxOf(start, span.start)
+                    val endOffset = minOf(last, span.end)
+                    span.copy(start = startOffset - start, end = endOffset - start).takeIf { startOffset < endOffset }
                 }
-                output.add(ContentBlock.Text(text.substring(leading, trailing), adjusted))
+                output.add(ContentBlock.Text(text.substring(start, last), spans))
             }
+            var from = 0
+            for (match in BareUrl.findAll(text)) {
+                val start = match.range.first
+                if (ranges.any { it.format == PostTextFormat.Code && start in it.start until it.end }) continue
+                var label = match.value.trimEnd('.', ',', ';', '!', '?', ':')
+                while (label.endsWith(')') && label.count { it == ')' } > label.count { it == '(' }) {
+                    label = label.dropLast(1)
+                }
+                val url = safeLink(label) ?: continue
+                addText(from, start)
+                output.add(ContentBlock.Link(label, url))
+                from = start + label.length
+            }
+            addText(from, text.length)
             text.clear()
             ranges.clear()
         }
@@ -125,6 +142,11 @@ private class PostBodyParser(private val source: String) {
                     "url" -> {
                         val label = plain(tag.body, close).trim()
                         safeLink(attribute.ifBlank { label })?.let { ContentBlock.Link(label.ifBlank { it }, it) }
+                    }
+                    "pid", "tid" -> referenceLink(i, after, plain(tag.body, close).trim())
+                    "uid" -> attribute.takeIf(Number::matches)?.let { uid ->
+                        val label = plain(tag.body, close).trim().ifBlank { "查看用户" }
+                        ContentBlock.Link(label, "https://bbs.nga.cn/nuke.php?__lib=ucp&__act=get&uid=$uid")
                     }
                     "b" -> inlineReference(tag.body, close)
                     else -> null
@@ -186,15 +208,17 @@ private class PostBodyParser(private val source: String) {
         return Reference(user, referenceLink(start, metadataEnd), skipSpace(metadataEnd, end))
     }
 
-    private fun referenceLink(start: Int, end: Int): ContentBlock.Link? {
+    private fun referenceLink(start: Int, end: Int, label: String = ""): ContentBlock.Link? {
         val marker = firstTag(start, end, "pid", "tid") ?: return null
         val ids = marker.tag.attribute.split(',').map(String::trim)
         val pid = ids.firstOrNull()?.takeIf(Number::matches) ?: return null
         if (marker.tag.name == "tid") {
-            return ContentBlock.Link("查看原帖", "https://bbs.nga.cn/read.php?tid=$pid")
+            return ContentBlock.Link(label.ifBlank { "查看原帖" }, "https://bbs.nga.cn/read.php?tid=$pid")
         }
-        val tid = ids.getOrNull(1)?.takeIf(Number::matches) ?: return null
-        return ContentBlock.Link("查看原楼层", "https://bbs.nga.cn/read.php?tid=$tid&pid=$pid")
+        val tid = ids.getOrNull(1)?.takeIf(Number::matches)
+        if (pid == "0" && tid == null) return null
+        val query = if (tid == null) "pid=$pid" else "tid=$tid&pid=$pid"
+        return ContentBlock.Link(label.ifBlank { OriginalFloorLabel }, "https://bbs.nga.cn/read.php?$query")
     }
 
     private fun firstTag(start: Int, end: Int, vararg names: String): TagRange? {
@@ -253,8 +277,6 @@ private val HtmlElements = (HtmlInlineTags.keys + HtmlBlocks + setOf(
 private val LiteralHtml = Regex("""</?(?:$HtmlElements)\b[^<>]*>""", RegexOption.IGNORE_CASE)
 private val EncodedHtml = Regex("""&lt;/?(?:$HtmlElements)\b[^<>\r\n]*?&gt;""", RegexOption.IGNORE_CASE)
 private val HtmlLineBreak = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
-private val NgaLinkHosts = setOf("nga.cn", "ngabbs.com", "nga.178.com", "ngacn.cc")
-private val HtmlLinkParameter = Regex("""[?&](tid|pid|uid)=([0-9]+)(?=&|#|$)""")
 private val HtmlSticker = Regex("""\[s:[^\[\]\r\n]{1,100}\]""")
 
 private val NumericEntityPair = Regex(
@@ -348,17 +370,18 @@ private fun Element.htmlTags(): List<Pair<String, String>> = buildList {
     if (name == "details") add("collapse" to (selectFirst("summary")?.text().orEmpty()))
     if (name == "a") {
         val raw = attr("href")
-        val href = if (raw.startsWith("read.php?")) safeLink("/$raw") else safeLink(raw)
-        val params = if (href.isNgaLink()) {
-            HtmlLinkParameter.findAll(raw).associate { it.groupValues[1] to it.groupValues[2] }
-        } else emptyMap()
-        val uid = params["uid"] ?: raw.removePrefix("uid:").takeIf { raw.startsWith("uid:") && Number.matches(it) }
-        val tid = params["tid"]
-        val pid = params["pid"]
-        val marker = text().lowercase() in setOf("reply", "topic", "回复", "主题", "原帖")
+        val href = safeLink(raw)
+        val target = href?.let(::ngaLink)
+        val thread = target as? NgaLink.Thread
+        val uid = (target as? NgaLink.User)?.id
+            ?: raw.removePrefix("uid:").takeIf { raw.startsWith("uid:") && Number.matches(it) }
+        val tid = thread?.topicId
+        val pid = thread?.postId
+        val marker = thread?.page == null && thread?.accessCode.isNullOrEmpty() &&
+            text().lowercase() in setOf("reply", "topic", "回复", "主题", "原帖")
         when {
             uid != null -> add("uid" to uid)
-            marker && tid != null && pid != null -> add("pid" to "$pid,$tid")
+            marker && pid != null -> add("pid" to if (tid == null) pid else "$pid,$tid")
             marker && tid != null -> add("tid" to tid)
             href != null -> add("url" to href)
         }
@@ -379,12 +402,6 @@ private fun Element.htmlTags(): List<Pair<String, String>> = buildList {
             }
         }
     }
-}
-
-private fun String?.isNgaLink(): Boolean {
-    if (this == null) return false
-    val host = runCatching { URI(this).host?.lowercase().orEmpty() }.getOrDefault("")
-    return NgaLinkHosts.any { host == it || host.endsWith(".$it") }
 }
 
 private fun String.bbAttribute(): String = replace("&", "&amp;").replace("[", "&#91;").replace("]", "&#93;")

@@ -90,7 +90,13 @@ fun OolongHot(
     padding: PaddingValues,
     onVisibleTopics: ((List<TopicItem>) -> Unit)? = null,
     onAuthor: ((String) -> Unit)? = null,
+    onLoadMore: (() -> Unit)? = null,
+    hasMore: Boolean = false,
+    loadingMore: Boolean = false,
+    appendError: String? = null,
+    animatePreviews: Boolean = true,
 ) {
+    LoadMoreWhenVisible(scroll, items, hasMore && !loading && !loadingMore && error == null && appendError == null, onLoadMore)
     FeedSurface(
         items = items,
         loading = loading,
@@ -99,11 +105,14 @@ fun OolongHot(
         padding = padding,
         header = {},
         footer = {
-            if (items.isEmpty() || error != null) {
-                DiscoverState(loading, error, "暂无热帖", onRetry)
+            when {
+                items.isEmpty() || error != null -> DiscoverState(loading, error, "暂无热帖", onRetry)
+                appendError != null && onLoadMore != null -> DiscoverState(false, appendError, "", onLoadMore)
+                loadingMore -> DiscoverState(true, null, "", onRetry)
             }
         },
         showForum = true,
+        animatePreviews = animatePreviews,
         onTopic = onTopic,
         onVisibleTopics = onVisibleTopics,
         onAuthor = onAuthor,
@@ -131,18 +140,7 @@ fun OolongForum(
     onAuthor: ((String) -> Unit)? = null,
     loadingMore: Boolean = false,
 ) {
-    val fetchNextPage by rememberUpdatedState(onLoadMore)
-    val endKeys = topics.takeLast(3).map(TopicItem::feedKey).toSet()
-    LaunchedEffect(scroll, forum.key, endKeys, hasMore, loading, error) {
-        if (hasMore && !loading && error == null && endKeys.isNotEmpty()) {
-            snapshotFlow {
-                scroll.layoutInfo.visibleItemsInfo.any { item ->
-                    (item.key as? String)?.let(endKeys::contains) == true
-                }
-            }.first { it }
-            fetchNextPage()
-        }
-    }
+    LoadMoreWhenVisible(scroll, topics, hasMore && !loading && error == null, onLoadMore)
 
     FeedSurface(
         items = topics,
@@ -189,6 +187,24 @@ fun OolongForum(
 }
 
 @Composable
+private fun LoadMoreWhenVisible(
+    scroll: LazyListState, items: List<TopicItem>, enabled: Boolean, onLoadMore: (() -> Unit)?,
+) {
+    val fetchNextPage by rememberUpdatedState(onLoadMore)
+    val endKeys = items.takeLast(3).map(TopicItem::feedKey).toSet()
+    LaunchedEffect(scroll, endKeys, enabled) {
+        if (enabled && endKeys.isNotEmpty()) {
+            snapshotFlow {
+                scroll.layoutInfo.visibleItemsInfo.any { item ->
+                    (item.key as? String)?.let(endKeys::contains) == true
+                }
+            }.first { it }
+            fetchNextPage?.invoke()
+        }
+    }
+}
+
+@Composable
 private fun FeedSurface(
     items: List<TopicItem>,
     loading: Boolean,
@@ -198,6 +214,7 @@ private fun FeedSurface(
     header: @Composable () -> Unit,
     footer: @Composable () -> Unit,
     showForum: Boolean,
+    animatePreviews: Boolean = true,
     onTopic: (TopicItem) -> Unit,
     onVisibleTopics: ((List<TopicItem>) -> Unit)?,
     onAuthor: ((String) -> Unit)?,
@@ -219,6 +236,7 @@ private fun FeedSurface(
                 FeedCard(
                     topic = topic,
                     showForum = showForum,
+                    animatePreviews = animatePreviews,
                     onClick = { onTopic(topic) },
                     onAuthor = onAuthor?.let { open -> topic.authorId.takeIf(String::isNotBlank)?.let { id -> { open(id) } } },
                 )
@@ -234,7 +252,9 @@ private fun FeedSurface(
 }
 
 @Composable
-private fun FeedCard(topic: TopicItem, showForum: Boolean, onClick: () -> Unit, onAuthor: (() -> Unit)?) {
+private fun FeedCard(
+    topic: TopicItem, showForum: Boolean, animatePreviews: Boolean, onClick: () -> Unit, onAuthor: (() -> Unit)?,
+) {
     Card(
         onClick = onClick,
         modifier = Modifier.semantics { contentDescription = "主题 ${topic.title}" },
@@ -251,7 +271,7 @@ private fun FeedCard(topic: TopicItem, showForum: Boolean, onClick: () -> Unit, 
         content = {
             Column {
                 ThreadContent(title = topic.title, abstractText = topic.summary)
-                ThreadPhotos(topic.previewImages)
+                ThreadPhotos(topic.previewImages, animatePreviews)
             }
         },
         action = {
@@ -394,26 +414,26 @@ private fun ThreadBadges(board: String?, tags: List<String>) {
 }
 
 @Composable
-private fun ThreadPhotos(images: List<String>) {
+private fun ThreadPhotos(images: List<String>, animatePreviews: Boolean) {
     val photos = remember(images) { images.filter(String::isNotBlank).distinct() }
-    val reduceMotion = LocalReduceMotion.current
+    val animate = animatePreviews && !LocalReduceMotion.current
     // Keep decoded image dimensions out of list measurements. The outer size settles when
     // the detail lookup fills in the URLs, and Coil fades just the image within its reserved tile.
-    val resize = if (reduceMotion) Modifier else Modifier.animateContentSize(Motion.settle())
+    val resize = if (animate) Modifier.animateContentSize(Motion.settle()) else Modifier
     Box(Modifier.fillMaxWidth().then(resize)) {
         if (photos.isEmpty()) return@Box
         Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
             when {
                 photos.size == 1 -> ThreadPhoto(
                     photos[0], 0,
-                    Modifier.fillMaxWidth().heightIn(max = 220.dp).aspectRatio(16f / 9),
+                    Modifier.fillMaxWidth().heightIn(max = 220.dp).aspectRatio(16f / 9), animate,
                 )
                 photos.size > 1 -> {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         val shown = photos.take(3)
                         shown.forEachIndexed { index, photo ->
                             Box(Modifier.weight(1f).aspectRatio(1f)) {
-                                ThreadPhoto(photo, index, Modifier.matchParentSize())
+                                ThreadPhoto(photo, index, Modifier.matchParentSize(), animate)
                                 if (index == shown.lastIndex && photos.size > shown.size) {
                                     Text(
                                         "+${photos.size - shown.size}",
@@ -434,15 +454,14 @@ private fun ThreadPhotos(images: List<String>) {
 }
 
 @Composable
-private fun ThreadPhoto(url: String, index: Int, modifier: Modifier) {
+private fun ThreadPhoto(url: String, index: Int, modifier: Modifier, crossfade: Boolean) {
     // Oolong's Images.kt uses the same flat fill while a correctly sized tile loads.
     val colors = LocalOolongColors.current
     val context = LocalContext.current
-    val reduceMotion = LocalReduceMotion.current
     var attempt by remember(url) { mutableIntStateOf(0) }
     var failure by remember(url) { mutableStateOf<Throwable?>(null) }
-    val request = remember(context, url, reduceMotion, attempt) {
-        ImageRequest.Builder(context).data(url).crossfade(!reduceMotion).apply {
+    val request = remember(context, url, crossfade, attempt) {
+        ImageRequest.Builder(context).data(url).crossfade(crossfade).apply {
             if (attempt > 0) diskCachePolicy(CachePolicy.WRITE_ONLY)
         }.build()
     }

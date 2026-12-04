@@ -39,6 +39,7 @@ internal class LocalReaderStore(private val root: File) {
             posts.put(JSONObject()
                 .put("id", post.id).put("floor", post.floor).put("author", post.author)
                 .put("avatar", post.avatar.orEmpty()).put("at", post.postedAt).put("authorId", post.authorId)
+                .put("likes", post.votes.likes).put("dislikes", post.votes.dislikes).put("netScore", post.votes.netScore)
                 .put("body", JSONArray(post.body.map(ContentBlock::webCacheJson))))
         }
         val payload = JSONObject().put("webCacheVersion", 1).put("posts", posts)
@@ -171,7 +172,12 @@ private fun JSONObject.webCachePage(source: TopicItem, page: Int): ThreadPage? {
         val body = post.optJSONArray("body") ?: return@mapNotNull null
         PostItem(id, floor, post.optString("author"),
             (0 until body.length()).mapNotNull { body.optJSONObject(it)?.webCacheBlock() },
-            safeAvatar(post.optString("avatar")), post.optLong("at"), post.optString("authorId"))
+            safeAvatar(post.optString("avatar")), post.optLong("at"), post.optString("authorId"),
+            PostVotes(
+                likes = post.optString("likes").toIntOrNull(),
+                dislikes = post.optString("dislikes").toIntOrNull(),
+                netScore = post.optString("netScore").toIntOrNull(),
+            ))
     }
     if (posts.isEmpty()) return null
     val cachedTopic = optJSONObject("topic")?.historyTopic()?.takeIf { it.id == source.id } ?: source

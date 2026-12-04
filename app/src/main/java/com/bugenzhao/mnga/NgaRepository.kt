@@ -8,8 +8,6 @@ import android.util.LruCache
 import com.bugenzhao.mnga.auth.NgaSession
 import java.io.File
 import java.io.IOException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -20,6 +18,7 @@ import kotlinx.coroutines.withContext
 
 internal class NgaError(val category: String, val signedOut: Boolean, message: String) : Exception(message)
 
+internal data class HotPage(val items: List<TopicItem>, val hasMore: Boolean)
 internal data class TopicPage(val items: List<TopicItem>, val pages: Int, val subforums: List<ForumItem>)
 internal data class ThreadPage(
     val posts: List<PostItem>,
@@ -39,6 +38,7 @@ internal class NgaRepository(context: Context) {
     private val webActions = NgaWebActions(web)
     private val messages = NgaWebMessages(web, context)
     private val retiredReaderCache = File(context.noBackupFilesDir, "reader-core-v1")
+    private val postVotes = context.getSharedPreferences("reader-post-votes", Context.MODE_PRIVATE)
     private val readerStore = LocalReaderStore(File(context.noBackupFilesDir, "reader-local-v1"))
     @Volatile private var session = NgaSession()
     private val currentUid: String get() = session.uid
@@ -99,45 +99,8 @@ internal class NgaRepository(context: Context) {
         webReader.topics(account, forum, page)
     }
 
-    suspend fun hotTopics(): List<TopicItem> {
-        serialized { appList("hot") { appApi.hotTopics(::forumName) } }?.let { return it }
-        val directory = forumDirectory.ifEmpty { groups() }
-        val boards = directory.mapNotNull { it.forums.firstOrNull() }.distinctBy(ForumItem::key).take(6)
-        if (boards.isEmpty()) return emptyList()
-
-        return serialized {
-            val topics = mutableListOf<TopicItem>()
-            var successfulBoards = 0
-            var failure: NgaError? = null
-            for (batch in boards.chunked(3)) {
-                coroutineScope {
-                    batch.map { board ->
-                        async {
-                            try {
-                                val page = webReader.topics(liveSession, board, 1)
-                                page.items to null
-                            } catch (error: NgaError) {
-                                null to error
-                            }
-                        }
-                    }.forEach { request ->
-                        val (entry, error) = request.await()
-                        if (entry != null) {
-                            topics += entry
-                            successfulBoards++
-                        } else if (failure == null || error?.signedOut == true) {
-                            failure = error
-                        }
-                    }
-                }
-            }
-            if (successfulBoards == 0) failure?.let { throw it }
-            val cutoff = System.currentTimeMillis() / 1000 - 7 * 86_400
-            topics.filter { it.publishedAt >= cutoff && it.destination == null }
-                .distinctBy(TopicItem::id)
-                .sortedWith(compareByDescending<TopicItem> { it.replies }.thenByDescending { it.publishedAt })
-                .take(40)
-        }
+    suspend fun hotTopics(channel: HotChannel, page: Int): HotPage = serialized {
+        appApi.hotTopics(channel, page, liveSession, ::forumName).also { debugRoute("hot ${channel.name} loaded") }
     }
 
     suspend fun favoriteForums(): List<ForumItem> = serialized {
@@ -257,9 +220,41 @@ internal class NgaRepository(context: Context) {
         }
     }
 
-    suspend fun reply(topic: TopicItem, content: String) = serialized {
+    suspend fun vote(key: PostVoteKey, before: PostVotes, vote: PostVote): PostVotes = serialized {
+        val account = requireSession()
+        val delta = try {
+            webActions.vote(account, key, vote)
+        } catch (failure: NgaError) {
+            if (failure.signedOut || failure.category == "NGA") throw failure
+            throw NgaError("Vote Outcome Unknown", false, "暂时无法确认投票结果，请重新打开帖子查看。")
+        }
+        val updated = before.afterVote(vote, delta)
+        postVotes.edit().apply {
+            val storageKey = voteStorageKey(account.uid, key)
+            if (updated.mine == PostVote.None) remove(storageKey)
+            else putInt(storageKey, updated.mine.value)
+        }.apply()
+        updated
+    }
+
+    private fun voteStorageKey(uid: String, key: PostVoteKey) = "$uid:${key.topicId}:${key.postId}"
+
+    private fun ThreadPage.withLocalVotes(account: NgaSession?, topicId: String): ThreadPage {
+        if (account == null) return this
+        return copy(posts = posts.map { post ->
+            val key = voteStorageKey(account.uid, PostVoteKey(topicId, post.id))
+            val mine = when (postVotes.getInt(key, 0)) {
+                PostVote.Like.value -> PostVote.Like
+                PostVote.Dislike.value -> PostVote.Dislike
+                else -> PostVote.None
+            }
+            if (mine == PostVote.None) post else post.copy(votes = post.votes.copy(mine = mine))
+        })
+    }
+
+    suspend fun reply(topic: TopicItem, postId: String, content: String) = serialized {
         require(content.isNotBlank())
-        webActions.reply(requireSession(), topic, content)
+        webActions.reply(requireSession(), topic, postId, content)
     }
 
     private fun favoriteFolder(account: NgaSession): String =
@@ -293,8 +288,12 @@ internal class NgaRepository(context: Context) {
                     ?: throw error
             }
             if (!authorOnly && !loaded.cached) recordThread(loaded.topic ?: topic)
-            loaded
+            loaded.withLocalVotes(account, topic.id)
         }
+    }
+
+    suspend fun locatePost(postId: String): NgaLink.Thread? = serialized {
+        web.locatePost(postId, liveSession)
     }
 
     private fun fetchThread(
@@ -331,13 +330,7 @@ internal class NgaRepository(context: Context) {
 
     private fun appThread(account: NgaSession?, topic: TopicItem, page: Int, owner: WebThreadAuthor?): ThreadPage {
         val anonymousOnly = owner?.anonymous == true
-        val hint = if (anonymousOnly) {
-            anonymousOwnerHints.get(topic.id)
-                ?: appApi.thread(account, topic, 1, null).appAnonymousOwnerHint()?.also {
-                    anonymousOwnerHints.put(topic.id, it)
-                }
-                ?: throw NgaError("App API", false, "暂时无法确认这篇帖子的匿名楼主。")
-        } else owner?.uid
+        val hint = appOwnerHint(account, topic, owner)
         val payload = appApi.thread(account, topic, page, hint, anonymousOnly)
         val thread = payload.toAppThreadPage(topic, page, hint, anonymousOnly)
         if (owner == null) {
@@ -352,10 +345,33 @@ internal class NgaRepository(context: Context) {
         return thread
     }
 
+    private fun appOwnerHint(account: NgaSession?, topic: TopicItem, owner: WebThreadAuthor?): String? {
+        if (owner?.anonymous != true) return owner?.uid
+        return anonymousOwnerHints.get(topic.id)
+            ?: appApi.thread(account, topic, 1, null).appAnonymousOwnerHint()?.also {
+                anonymousOwnerHints.put(topic.id, it)
+            }
+            ?: throw NgaError("App API", false, "暂时无法确认这篇帖子的匿名楼主。")
+    }
+
     private fun webThread(
         account: NgaSession?, topic: TopicItem, page: Int, preferWeb: Boolean, owner: WebThreadAuthor?,
     ): ThreadPage {
-        val thread = webReader.thread(account, topic, page, preferWeb, owner)
+        val pageData = webReader.thread(account, topic, page, preferWeb, owner)
+        // The web response has a score. Match the app's separate counts by PID when available.
+        val counts = if (preferWeb) {
+            try {
+                val hint = appOwnerHint(account, topic, owner)
+                appApi.thread(account, topic, pageData.actualPage, hint, owner?.anonymous == true).appFloorVotes(topic.id)
+            } catch (failure: NgaError) {
+                if (failure.signedOut) throw failure
+                emptyMap()
+            }
+        } else emptyMap()
+        val thread = if (counts.isEmpty()) pageData else pageData.copy(posts = pageData.posts.map { post ->
+            val votes = counts[post.id]
+            if (votes == null) post else post.copy(votes = votes.copy(netScore = post.votes.netScore))
+        })
         if (owner == null) storePage { readerStore.writeWebPage(currentUid, topic.id, thread) }
         debugRoute(if (owner == null) "web reader loaded" else "web reader author loaded")
         return thread
@@ -442,13 +458,17 @@ internal fun safeAvatar(raw: String): String? {
 }
 
 internal fun safeLink(raw: String): String? {
+    val value = raw.trim()
+    val relative = value.removePrefix("./")
     val url = when {
-        raw.startsWith("//") -> "https:$raw"
-        raw.startsWith("/") -> "https://bbs.nga.cn$raw"
-        else -> raw
+        value.startsWith("//") -> "https:$value"
+        value.startsWith("/") -> "https://bbs.nga.cn$value"
+        relative.substringBefore('?') in setOf("read.php", "thread.php", "nuke.php", "ucp.php") ->
+            "https://bbs.nga.cn/$relative"
+        else -> value
     }
-    val uri = Uri.parse(url)
-    return url.takeIf {
+    val uri = Uri.parse(url).normalizeScheme()
+    return uri.toString().takeIf {
         uri.scheme in setOf("http", "https") && !uri.host.isNullOrEmpty() && uri.userInfo == null
     }
 }

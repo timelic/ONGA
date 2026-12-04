@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -56,7 +57,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -64,6 +64,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -111,7 +112,9 @@ internal fun FirstPostContent(
     fontScale: Float,
     showImages: Boolean,
     onImage: (String) -> Unit,
+    onLink: (ContentBlock.Link) -> Unit,
     onAuthor: (() -> Unit)?,
+    votes: @Composable () -> Unit,
 ) {
     val name = post?.author?.ifBlank { author } ?: author
     val time = post?.postedAt?.takeIf { it > 0L } ?: postedAt
@@ -157,9 +160,14 @@ internal fun FirstPostContent(
                 post.body,
                 style = TextStyles.bodyLead.scaled(fontScale),
                 onImage = onImage,
+                onLink = onLink,
                 showImages = showImages,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                horizontalArrangement = Arrangement.End,
+            ) { votes() }
         }
     }
 }
@@ -171,12 +179,16 @@ internal fun ThreadFloor(
     topicId: String,
     listState: LazyListState,
     key: Any,
+    stickyTopOffset: () -> Int,
     startsRule: Boolean,
     endsRule: Boolean,
     fontScale: Float,
     showImages: Boolean,
     onImage: (String) -> Unit,
+    onLink: (ContentBlock.Link) -> Unit,
     onAuthor: ((PostItem) -> Unit)?,
+    onReply: () -> Unit,
+    votes: @Composable () -> Unit,
 ) {
     val rule = MaterialTheme.colors.onBackground.copy(alpha = RuleAlpha)
     var floorHeight by remember { mutableIntStateOf(0) }
@@ -203,10 +215,13 @@ internal fun ThreadFloor(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(NameToBody))
-                PostBody(post.body, TextStyles.body.scaled(fontScale), onImage, showImages)
-                if (post.postedAt > 0) {
-                    Spacer(Modifier.height(BodyToTime))
-                    PostTime(post.postedAt)
+                PostBody(post.body, TextStyles.body.scaled(fontScale), onImage, onLink, showImages)
+                Spacer(Modifier.height(BodyToTime))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (post.postedAt > 0) PostTime(post.postedAt)
+                    if (post.floor > 0) FloorReplyButton(onReply)
+                    Spacer(Modifier.weight(1f))
+                    votes()
                 }
             }
         }
@@ -221,7 +236,7 @@ internal fun ThreadFloor(
                     val layout = listState.layoutInfo
                     val info = layout.visibleItemsInfo.firstOrNull { it.key == key }
                     val room = (floorHeight - badgeHeight - StickyEndGap.roundToPx()).coerceAtLeast(0)
-                    IntOffset(0, if (info == null) 0 else (-info.offset).coerceIn(0, room))
+                    IntOffset(0, if (info == null) 0 else (stickyTopOffset() - info.offset).coerceIn(0, room))
                 }
                 .onSizeChanged { badgeHeight = it.height },
         )
@@ -250,7 +265,8 @@ private fun FloorBadge(
             ) {
                 BasicText(
                     text = "${post.floor}L",
-                    modifier = Modifier.semantics { contentDescription = "第 ${post.floor} 楼" },
+                    modifier = Modifier.semantics { contentDescription = "第 ${post.floor} 楼" }
+                        .graphicsLayer { scaleX = 0.93f; scaleY = 0.93f },
                     style = TextStyle(
                         color = MaterialTheme.colors.onBackground.copy(alpha = 0.70f),
                         fontFamily = FloorNumerals,
@@ -262,6 +278,18 @@ private fun FloorBadge(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun FloorReplyButton(onReply: () -> Unit) {
+    Box(
+        Modifier.heightIn(min = 36.dp).widthIn(min = 48.dp).clip(SmoothCornerShape.Capsule)
+            .clickable(role = Role.Button, onClickLabel = "回复此楼", onClick = onReply)
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("回复", style = TextStyles.footnote, color = MaterialTheme.colors.primary, maxLines = 1)
     }
 }
 
@@ -279,6 +307,7 @@ private fun PostBody(
     blocks: List<ContentBlock>,
     style: TextStyle,
     onImage: (String) -> Unit,
+    onLink: (ContentBlock.Link) -> Unit,
     showImages: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -293,6 +322,7 @@ private fun PostBody(
                     quote = true,
                     style = style,
                     onImage = onImage,
+                    onLink = onLink,
                     showImages = showImages,
                 )
                 is ContentBlock.Image -> {
@@ -326,17 +356,24 @@ private fun PostBody(
                     }
                 }
                 is ContentBlock.Link -> {
-                    val uriHandler = LocalUriHandler.current
-                    NgaStickerText(
-                        block.text,
-                        modifier = Modifier.clickable {
-                            if (block.url.startsWith("https://") || block.url.startsWith("http://")) {
-                                runCatching { uriHandler.openUri(block.url) }
-                            }
-                        },
-                        style = style,
-                        color = MaterialTheme.colors.primary,
-                    )
+                    val accent = MaterialTheme.colors.primary
+                    Row(
+                        Modifier.clip(SmoothCornerShape(4.dp)).clickable(
+                            onClickLabel = "打开链接",
+                            onClick = { onLink(block) },
+                        ).padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (!block.isOriginalFloor) {
+                            Icon(
+                                Icons.Default.Link,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.padding(top = 3.dp).size(16.dp),
+                            )
+                        }
+                        NgaStickerText(block.text, style.copy(textDecoration = TextDecoration.Underline), color = accent)
+                    }
                 }
                 is ContentBlock.Fold -> CollapsiblePostBlock(
                     title = block.title,
@@ -345,6 +382,7 @@ private fun PostBody(
                     quote = false,
                     style = style,
                     onImage = onImage,
+                    onLink = onLink,
                     showImages = showImages,
                 )
             }
@@ -360,6 +398,7 @@ private fun CollapsiblePostBlock(
     quote: Boolean,
     style: TextStyle,
     onImage: (String) -> Unit,
+    onLink: (ContentBlock.Link) -> Unit,
     showImages: Boolean,
 ) {
     var expanded by rememberSaveable(index, title) { mutableStateOf(false) }
@@ -392,7 +431,8 @@ private fun CollapsiblePostBlock(
             }
         }
         val content: @Composable () -> Unit = {
-            PostBody(body, style, onImage, showImages, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp))
+            PostBody(body, style, onImage, onLink, showImages,
+                Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp))
         }
         if (LocalReduceMotion.current) {
             if (expanded) content()

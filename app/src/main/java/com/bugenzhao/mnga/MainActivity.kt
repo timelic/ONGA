@@ -17,9 +17,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.AlertDialog
 import androidx.compose.material.Icon
 import androidx.compose.material.IconButton
@@ -35,13 +38,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bugenzhao.mnga.auth.LoginPanel
 import com.bugenzhao.mnga.ui.chrome.OolongScaffold
@@ -49,15 +57,18 @@ import com.bugenzhao.mnga.ui.discover.OolongForum
 import com.bugenzhao.mnga.ui.discover.OolongHome
 import com.bugenzhao.mnga.ui.discover.OolongHot
 import com.bugenzhao.mnga.ui.reader.OolongThread
+import com.bugenzhao.mnga.ui.reader.replyHeaderHideProgress
 import com.bugenzhao.mnga.ui.search.OolongSearch
 import com.bugenzhao.mnga.ui.settings.AppearanceStore
 import com.bugenzhao.mnga.ui.settings.LocalOolongColors
 import com.bugenzhao.mnga.ui.settings.MngaReadingSettings
 import com.bugenzhao.mnga.ui.settings.OolongAppearance
+import com.bugenzhao.mnga.ui.settings.OolongSegments
 import com.bugenzhao.mnga.ui.settings.OolongSettingsHome
 import com.bugenzhao.mnga.ui.settings.OolongTheme
 import com.bugenzhao.mnga.ui.settings.ThemeMode
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import oolong.core.designsystem.theme.Motion
 
 class MainActivity : ComponentActivity() {
@@ -89,8 +100,10 @@ private data class Destination(
         get() = when (section) {
             Section.Main -> "main"
             Section.Extra -> searchGeneration?.let { "search-$it" } ?: "extra-$extra"
-            Section.Forum -> "forum-${forum?.forum?.key}"
-            Section.Thread -> "thread-${thread?.topic?.id}"
+            Section.Forum -> forum?.returnThread?.let { "linked-forum-${it.navigationId}" }
+                ?: "forum-${forum?.forum?.key}"
+            Section.Thread -> thread?.takeIf { it.previous != null }?.let { "linked-thread-${it.navigationId}" }
+                ?: "thread-${thread?.topic?.id}"
             Section.Person -> "person-$detailId"
             Section.Conversation -> "conversation-$detailId"
             Section.Login -> "login"
@@ -117,6 +130,24 @@ private fun Reader(model: ReaderViewModel, appearance: AppearanceStore) {
     var confirmSignOut by rememberSaveable { mutableStateOf(false) }
     var confirmClearCache by rememberSaveable { mutableStateOf(false) }
     val scrollStates = rememberSaveableStateHolder()
+    val linkedRoutes = buildSet {
+        fun addThreadChain(thread: ThreadView?) {
+            generateSequence(thread, ThreadView::previous).filter { it.previous != null }
+                .forEach { add("linked-thread-${it.navigationId}") }
+        }
+        addThreadChain(state.thread)
+        state.forums.forEach { forum ->
+            forum.returnThread?.let {
+                add("linked-forum-${it.navigationId}")
+                addThreadChain(it)
+            }
+        }
+    }
+    var previousLinkedRoutes by remember { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(linkedRoutes) {
+        (previousLinkedRoutes - linkedRoutes).forEach(scrollStates::removeState)
+        previousLinkedRoutes = linkedRoutes
+    }
     var latestSearchGeneration by rememberSaveable { mutableStateOf(state.searchGeneration) }
     LaunchedEffect(state.searchGeneration) {
         if (latestSearchGeneration != state.searchGeneration) {
@@ -156,45 +187,101 @@ private fun Reader(model: ReaderViewModel, appearance: AppearanceStore) {
         ) { route ->
             scrollStates.SaveableStateProvider(route.key) {
                 when (route.section) {
-                    Section.Main -> OolongScaffold(
-                        title = if (state.tab == 3) "" else tabTitles[state.tab], tabs = true, selectedTab = state.tab, onTab = model::selectTab,
-                        unreadCount = state.alerts.values.count { !it.read },
-                        sampleContent = state.tab != 2,
-                        actions = {
-                            if (state.tab in 0..1) IconButton(onClick = { model.openSearch() }) {
-                                Icon(Icons.Default.Search, "搜索")
-                            }
-                            if (state.tab == 1 || state.tab == 2) IconButton(onClick = {
-                                if (state.tab == 1) model.loadHot(force = true) else model.loadNotices(force = true)
-                            }) { Icon(Icons.Default.Refresh, "刷新") }
-                            if (state.tab == 3) {
-                                val dark = LocalOolongColors.current.dark
-                                IconButton(onClick = {
-                                    appearance.save(appearance.value.copy(mode = if (dark) ThemeMode.Light else ThemeMode.Dark))
-                                }) {
-                                    Icon(
-                                        painterResource(if (dark) R.drawable.oolong_me_night_on else R.drawable.oolong_me_night),
-                                        if (dark) "切换到浅色外观" else "切换到深色外观",
-                                    )
+                    Section.Main -> {
+                        val hotPager = rememberPagerState(initialPage = state.hotChannel.ordinal) { HotChannel.entries.size }
+                        val hotScope = rememberCoroutineScope()
+                        LaunchedEffect(hotPager, state.tab) {
+                            if (state.tab == 1) {
+                                snapshotFlow { hotPager.settledPage }.collect { page ->
+                                    model.selectHotChannel(HotChannel.entries[page])
                                 }
                             }
-                        },
-                    ) { padding ->
-                        scrollStates.SaveableStateProvider("tab-${state.tab}") {
-                            when (state.tab) {
-                                0 -> OolongHome(state.groups, state.favoriteForums.values, state.homeLoading,
-                                    state.homeError, model::openForum, model::loadHome, rememberLazyListState(),
-                                    padding, recentForums = state.recentForums)
-                                1 -> if (state.signedIn) {
-                                    OolongHot(media(state.hot.values), state.hot.loading, state.hot.error, model::openTopic,
-                                        { model.loadHot(force = true) }, rememberLazyListState(), padding,
-                                        onVisibleTopics = model::enrichVisible, onAuthor = model::openPerson)
-                                } else SignInPrompt(padding, model::showLogin)
-                                2 -> NotificationPage(state, padding, model::showLogin,
-                                    { model.loadNotices(force = true) }, model::openNotice,
-                                    model::loadConversations, model::openConversation)
-                                3 -> ProfilePage(state.signedIn, state.myProfile, padding, model::showLogin,
-                                    model::openExtra, model::openMyProfile, state.history.values.firstOrNull()?.title)
+                        }
+                        OolongScaffold(
+                            title = if (state.tab == 3) "" else tabTitles[state.tab],
+                            tabs = true, selectedTab = state.tab, onTab = model::selectTab,
+                            unreadCount = state.alerts.values.count { !it.read },
+                            sampleContent = state.tab != 2,
+                            holdTopBarGlass = state.tab == 1 && hotPager.isScrollInProgress,
+                            topBarContent = if (state.tab == 1) {
+                                { compactFraction ->
+                                    OolongSegments(
+                                        labels = HotChannel.entries.map(HotChannel::label),
+                                        selected = hotPager.currentPage,
+                                        onSelect = { page ->
+                                            hotScope.launch {
+                                                if (reduceMotion) hotPager.scrollToPage(page)
+                                                else hotPager.animateScrollToPage(page, animationSpec = Motion.page())
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(1f - 0.12f * compactFraction)
+                                            .padding(horizontal = 16.dp),
+                                        fill = true,
+                                        pagePosition = { hotPager.currentPage + hotPager.currentPageOffsetFraction },
+                                        height = lerp(48.dp, 46.dp, compactFraction),
+                                        labelPadding = 6.dp,
+                                    )
+                                }
+                            } else null,
+                            actions = {
+                                if (state.tab == 0) IconButton(onClick = { model.openSearch() }) {
+                                    Icon(Icons.Default.Search, "搜索")
+                                }
+                                if (state.tab == 2) IconButton(onClick = { model.loadNotices(force = true) }) {
+                                    Icon(Icons.Default.Refresh, "刷新")
+                                }
+                                if (state.tab == 3) {
+                                    val dark = LocalOolongColors.current.dark
+                                    IconButton(onClick = {
+                                        appearance.save(appearance.value.copy(mode = if (dark) ThemeMode.Light else ThemeMode.Dark))
+                                    }) {
+                                        Icon(
+                                            painterResource(if (dark) R.drawable.oolong_me_night_on else R.drawable.oolong_me_night),
+                                            if (dark) "切换到浅色外观" else "切换到深色外观",
+                                        )
+                                    }
+                                }
+                            },
+                        ) { padding ->
+                            scrollStates.SaveableStateProvider("tab-${state.tab}") {
+                                when (state.tab) {
+                                    0 -> OolongHome(state.groups, state.favoriteForums.values, state.homeLoading,
+                                        state.homeError, model::openForum, model::loadHome, rememberLazyListState(),
+                                        padding, recentForums = state.recentForums)
+                                    1 -> HorizontalPager(
+                                        state = hotPager,
+                                        modifier = Modifier.fillMaxSize(),
+                                        key = { HotChannel.entries[it].name },
+                                    ) { page ->
+                                        val channel = HotChannel.entries[page]
+                                        if (state.signedIn) {
+                                            val feed = state.hotFeeds[channel] ?: HotFeedView()
+                                            val active = channel == state.hotChannel && page == hotPager.settledPage
+                                            scrollStates.SaveableStateProvider("hot-${channel.name}") {
+                                                OolongHot(
+                                                    media(feed.items), !feed.loadingMore && (feed.loading ||
+                                                        feed.page == 0 && feed.error == null),
+                                                    feed.error, model::openTopic, { model.loadHot(force = true) },
+                                                    rememberLazyListState(), padding,
+                                                    onVisibleTopics = if (active) {
+                                                        { model.enrichHotAuthors(channel, it) }
+                                                    } else null,
+                                                    onAuthor = model::openPerson,
+                                                    onLoadMore = { model.appendHot(channel) },
+                                                    hasMore = active && feed.hasMore,
+                                                    loadingMore = feed.loadingMore,
+                                                    appendError = feed.appendError,
+                                                    animatePreviews = false,
+                                                )
+                                            }
+                                        } else SignInPrompt(padding, model::showLogin)
+                                    }
+                                    2 -> NotificationPage(state, padding, model::showLogin,
+                                        { model.loadNotices(force = true) }, model::openNotice,
+                                        model::loadConversations, model::openConversation)
+                                    3 -> ProfilePage(state.signedIn, state.myProfile, padding, model::showLogin,
+                                        model::openExtra, model::openMyProfile, state.history.values.firstOrNull()?.title)
+                                }
                             }
                         }
                     }
@@ -218,28 +305,44 @@ private fun Reader(model: ReaderViewModel, appearance: AppearanceStore) {
                     }
                     Section.Thread -> {
                         val view = requireNotNull(route.thread)
+                        val uriHandler = LocalUriHandler.current
                         val scroll = rememberSaveable(view.authorOnly, view.reversed, saver = LazyListState.Saver) { LazyListState() }
                         val board = view.topic.forumName.ifBlank { currentForum?.forum?.name.orEmpty() }
                         val forumIcon = currentForum?.forum?.takeIf { it.name == board }?.iconUrl.orEmpty()
                             .ifBlank { state.groups.asSequence().flatMap { it.forums.asSequence() }
                                 .firstOrNull { it.name == board }?.iconUrl.orEmpty() }
+                        val topBarHideProgress = { scroll.replyHeaderHideProgress() }
                         OolongScaffold(board.ifBlank { "NGA" }, onBack = model::goBack, sampleContent = false,
-                            titleIcon = forumIcon, showTitleIcon = board.isNotBlank(), scrolledTitle = view.topic.title) { padding ->
+                            titleIcon = forumIcon, showTitleIcon = board.isNotBlank(), scrolledTitle = view.topic.title,
+                            topBarHideProgress = topBarHideProgress) { padding ->
                             OolongThread(view.topic, view.posts, view.loading, view.error, view.cached,
                                 model::retryThread, scroll, padding,
+                                topBarHideProgress = topBarHideProgress,
+                                votesFor = { post -> state.changedVotes[PostVoteKey(view.topic.id, post.id)] ?: post.votes },
+                                votePending = { post -> PostVoteKey(view.topic.id, post.id) in state.pendingVotes },
+                                onVote = { post, vote -> model.voteOnFloor(view.navigationId, post.id, vote) },
                                 fontScale = appearance.value.readingScale,
                                 authorOnly = view.authorOnly,
                                 onAuthorOnlyChange = { model.toggleAuthorOnly() },
                                 favorited = view.topic.favored,
                                 onFavorite = { model.toggleTopic(view.topic) },
                                 onReply = model::beginReply, showImages = model.reading.value.showImages,
-                                replyOpen = state.replying, draft = state.draft, onDraft = model::changeDraft,
+                                onFloorReply = { post -> model.beginFloorReply(view.navigationId, post.id) },
+                                replyOpen = state.replying, replyAuthor = state.replyTarget?.author,
+                                draft = state.draft, onDraft = model::changeDraft,
                                 onDismissReply = model::dismissReply, onSend = model::sendReply,
                                 sending = state.busyAction, replyError = state.replyError,
                                 confirmSend = model.reading.value.confirmReply, onProfile = model::openPerson,
                                 onLoadMore = model::loadMoreThread, hasMore = view.hasMore,
                                 loadingMore = view.loadingMore, loadMoreError = view.loadMoreError,
-                                reversed = view.reversed, onReverse = model::toggleThreadOrder)
+                                reversed = view.reversed, onReverse = model::toggleThreadOrder,
+                                onLink = { link ->
+                                    if (!model.openPostLink(view.navigationId, link)) {
+                                        safeLink(link.url)?.let { runCatching { uriHandler.openUri(it) } }
+                                    }
+                                },
+                                floorFocus = view.floorFocus,
+                                onPostFocused = { model.finishPostJump(view.navigationId, it) })
                         }
                     }
                     Section.Extra -> {

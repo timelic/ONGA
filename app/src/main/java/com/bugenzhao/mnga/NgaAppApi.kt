@@ -62,14 +62,43 @@ internal class NgaAppApi {
         return NgaProfile(id, name, avatar.orEmpty(), signature, user.optInt("posts", user.optInt("postnum")).coerceAtLeast(0))
     }
 
-    fun hotTopics(forumName: (String) -> String): List<TopicItem> {
-        val envelope = request("/nuke.php?__lib=load_topic&__act=load_topic_reply_ladder2&__output=14&opt=0")
-        val result = envelope.optJSONArray("result") ?: invalidResponse()
-        val prefix = result.optJSONObject(3)?.string("attach_pre").orEmpty()
-        val boards = result.optJSONObject(1)
+    fun hotTopics(channel: HotChannel, page: Int, session: NgaSession?, forumName: (String) -> String): HotPage {
+        return if (channel == HotChannel.Recommended) {
+            recommendedTopics(page, session, forumName)
+        } else {
+            require(page == 1)
+            val result = request("/nuke.php?__lib=load_topic&__act=load_topic_reply_ladder2&__output=14" +
+                "&opt=6&catid=${channel.category}", session = session).optJSONArray("result") ?: invalidResponse()
+            val rows = result.optJSONArray(0) ?: invalidResponse()
+            val prefix = result.optJSONObject(3)?.string("attach_pre").orEmpty()
+            val boards = result.optJSONObject(1)
+            val topics = rows.topics(prefix, "") { id -> boards?.string(id).orEmpty().ifBlank { forumName(id) } }
+            HotPage(topics.filter { it.destination == null }, hasMore = false)
+        }
+    }
+
+    private fun recommendedTopics(page: Int, session: NgaSession?, forumName: (String) -> String): HotPage {
+        val result = request("/nuke.php?__lib=app_inter&__act=recmd_topic&__output=14&opt=&page=$page",
+            session = session).optJSONArray("result") ?: invalidResponse()
         val rows = result.optJSONArray(0) ?: invalidResponse()
-        return rows.topics(prefix, "") { id -> boards?.string(id).orEmpty().ifBlank { forumName(id) } }
-            .filter { it.destination == null }
+        val boards = result.optJSONObject(1)
+        val pagination = result.optJSONObject(2)
+        if (rows.length() > 0 && pagination?.optInt("currentPage", page) != page) invalidResponse()
+        val pageSize = pagination?.optInt("perPage", 20)?.coerceAtLeast(1) ?: 20
+        val topics = rows.objects().mapNotNull { row ->
+            val data = row.optJSONObject("topic") ?: return@mapNotNull null
+            val topic = data.toTopic("", "") { id -> boards?.string(id).orEmpty().ifBlank { forumName(id) } }
+                ?.takeIf { it.destination == null } ?: return@mapNotNull null
+            val title = row.string("subject").htmlText().ifBlank { topic.title }
+            val summary = Html.fromHtml(row.string("thread_abstract"), Html.FROM_HTML_MODE_LEGACY).toString().trim()
+            val cover = safeImage(row.string("thread_icon"))
+            topic.copy(
+                title = title,
+                summary = summary,
+                previewImages = (listOfNotNull(cover) + topic.previewImages).distinct().take(3),
+            )
+        }.distinctBy(TopicItem::id)
+        return HotPage(topics, hasMore = topics.isNotEmpty() && rows.length() >= pageSize)
     }
 
     fun topics(session: NgaSession, forum: ForumItem, page: Int, forumName: (String) -> String): TopicPage {
@@ -225,6 +254,18 @@ private fun JSONObject.getJSONArrayOrEmpty(key: String): JSONArray =
 
 private fun JSONArray.objects(): List<JSONObject> = List(length(), ::optJSONObject).filterNotNull()
 
+internal fun JSONObject.appFloorVotes(topicId: String): Map<String, PostVotes> =
+    optJSONArray("result")?.objects().orEmpty().mapNotNull { row ->
+        val pid = row.string("pid")
+        if (row.string("tid") != topicId || pid != "0" && !PositiveId.matches(pid)) return@mapNotNull null
+        pid to row.appVotes()
+    }.toMap()
+
+private fun JSONObject.appVotes() = PostVotes(
+    likes = string("vote_good").toIntOrNull()?.coerceAtLeast(0),
+    dislikes = string("vote_bad").toIntOrNull()?.coerceAtLeast(0),
+)
+
 private fun JSONArray.topics(
     prefix: String, board: String, boardName: (String) -> String,
 ): List<TopicItem> {
@@ -356,6 +397,7 @@ internal fun JSONObject.toAppThreadPage(
             avatar = if (hidden) null else safeAvatar(author?.string("avatar").orEmpty()),
             postedAt = row.optLong("postdatetimestamp"),
             authorId = uid.takeIf { !hidden && it.matches(PositiveId) }.orEmpty(),
+            votes = row.appVotes(),
         )
     }.distinctBy(PostItem::id)
     if (authorAliases.size > 1) invalidResponse()

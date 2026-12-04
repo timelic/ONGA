@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
@@ -116,6 +117,9 @@ fun OolongSegments(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     fill: Boolean = false,
+    pagePosition: (() -> Float)? = null,
+    height: Dp = RowHeight,
+    labelPadding: Dp = 16.dp,
 ) {
     if (labels.isEmpty()) return
     val index = selected.coerceIn(labels.indices)
@@ -139,7 +143,9 @@ fun OolongSegments(
         label = "segment lens lift",
     )
 
-    val position: () -> Float = { if (glass && lensActive) lens.value else animated }
+    val position: () -> Float = {
+        if (glass && lensActive) lens.value else pagePosition?.invoke() ?: animated
+    }
     val letGo: suspend (Boolean) -> Unit = { released ->
         if (released) {
             withTimeoutOrNull(LensHandOverMillis) {
@@ -151,17 +157,18 @@ fun OolongSegments(
         if (!holding) lensActive = false
     }
     val inset = with(density) { TabInset.roundToPx() }
-    val growth = with(density) { (RowHeight - TabInset * 2).toPx() * (LensScale - 1f) }
-    val optics = remember { liquidLensOptics((RowHeight - TabInset * 2) * LensScale) }
+    val trackHeight = height - TabInset * 2
+    val growth = with(density) { trackHeight.toPx() * (LensScale - 1f) }
+    val optics = remember(trackHeight) { liquidLensOptics(trackHeight * LensScale) }
 
     val width = if (fill) Modifier.fillMaxWidth() else Modifier
-    Box(modifier.height(RowHeight)) {
+    Box(modifier.height(height)) {
         Box(width.fillMaxHeight().lensTarget(), contentAlignment = Alignment.CenterStart) {
             Box(width.fillMaxHeight().floatingGlass(TabCapsule).clip(TabCapsule), contentAlignment = Alignment.CenterStart) {
                 Layout(
                     content = {
                         labels.forEachIndexed { i, label ->
-                            OolongSegment(label, i == index, glass) { onSelect(i) }
+                            OolongSegment(label, i == index, glass, labelPadding) { onSelect(i) }
                         }
                     },
                     modifier = width.horizontalScroll(scroll)
@@ -240,7 +247,7 @@ fun OolongSegments(
                             },
                         ),
                 ) { measurables, constraints ->
-                    val height = (RowHeight - TabInset * 2).roundToPx()
+                    val height = trackHeight.roundToPx()
                     val placeables = measurables.mapIndexed { index, measurable ->
                         val width = constraints.minWidth
                         val cell = width / measurables.size + if (index < width % measurables.size) 1 else 0
@@ -277,7 +284,7 @@ fun OolongSegments(
                         .layout { measurable, _ ->
                             if (spans.starts.isEmpty()) return@layout layout(0, 0) {}
                             val (_, width) = spans.at(lens.value)
-                            val height = (RowHeight - TabInset * 2).toPx()
+                            val height = trackHeight.toPx()
                             val w = (width + growth * held).roundToInt()
                             val h = (height + growth * held).roundToInt()
                             val child = measurable.measure(Constraints.fixed(w, h))
@@ -298,7 +305,7 @@ fun OolongSegments(
 }
 
 @Composable
-private fun OolongSegment(label: String, selected: Boolean, lens: Boolean, onClick: () -> Unit) {
+private fun OolongSegment(label: String, selected: Boolean, lens: Boolean, labelPadding: Dp, onClick: () -> Unit) {
     val colors = LocalOolongColors.current
     val textColor by animateColorAsState(
         if (selected) colors.text else colors.textSecondary,
@@ -318,7 +325,7 @@ private fun OolongSegment(label: String, selected: Boolean, lens: Boolean, onCli
                 onClick = onClick,
             )
             .fillMaxHeight()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = labelPadding),
         contentAlignment = Alignment.Center,
     ) {
         Text(

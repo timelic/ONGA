@@ -1,6 +1,6 @@
-# 栖帖 · NGA
+# Bunga
 
-栖帖是一个 Android NGA 第三方客户端。界面基于 Oolong 的设计组件，论坛数据通过 NGA 的 App 和网页接口获取。当前项目版本为 0.9.3，支持 Android 8.0（API 26）及以上。
+Bunga 是一个 Android NGA 第三方客户端。界面基于 Oolong 的设计组件，论坛数据通过 NGA 的 App 和网页接口获取。当前项目版本为 0.9.3，支持 Android 8.0（API 26）及以上。
 
 ## 功能
 

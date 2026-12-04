@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#FFFFFF</color>
+    <string name="ic_launcher_mark_path" translatable="false">M231,370 L796,352 Q810,352 803,365 L750,441 Q744,450 730,452 L451,489 L689,525 Q701,527 694,538 L631,649 Q625,659 613,653 L365,535 Q352,529 344,517 L330,494 Q324,484 337,481 L555,426 L236,397 Q222,396 219,385 Q215,371 231,370 Z</string>
+</resources>

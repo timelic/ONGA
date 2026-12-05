@@ -40,6 +40,7 @@ internal class LocalReaderStore(private val root: File) {
                 .put("id", post.id).put("floor", post.floor).put("author", post.author)
                 .put("avatar", post.avatar.orEmpty()).put("at", post.postedAt).put("authorId", post.authorId)
                 .put("likes", post.votes.likes).put("dislikes", post.votes.dislikes).put("netScore", post.votes.netScore)
+                .put("poll", post.poll?.encoded)
                 .put("body", JSONArray(post.body.map(ContentBlock::webCacheJson))))
         }
         val payload = JSONObject().put("webCacheVersion", 1).put("posts", posts)
@@ -178,7 +179,7 @@ private fun JSONObject.webCachePage(source: TopicItem, page: Int): ThreadPage? {
                 likes = post.optString("likes").toIntOrNull(),
                 dislikes = post.optString("dislikes").toIntOrNull(),
                 netScore = post.optString("netScore").toIntOrNull(),
-            ))
+            ), poll = parseThreadPoll(post.optString("poll"), source.id))
     }
     if (posts.isEmpty()) return null
     val cachedTopic = optJSONObject("topic")?.historyTopic()?.takeIf { it.id == source.id } ?: source

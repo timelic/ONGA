@@ -76,6 +76,7 @@ import coil3.compose.SubcomposeAsyncImage
 import com.bugenzhao.mnga.ui.avatar.NgaAvatar
 import com.bugenzhao.mnga.ContentBlock
 import com.bugenzhao.mnga.PostItem
+import com.bugenzhao.mnga.readerBody
 import com.bugenzhao.mnga.R
 import oolong.core.designsystem.theme.LocalReduceMotion
 import oolong.core.designsystem.theme.PressFeedback
@@ -114,6 +115,7 @@ internal fun FirstPostContent(
     onImage: (String) -> Unit,
     onLink: (ContentBlock.Link) -> Unit,
     onAuthor: (() -> Unit)?,
+    poll: @Composable () -> Unit,
     votes: @Composable () -> Unit,
 ) {
     val name = post?.author?.ifBlank { author } ?: author
@@ -157,13 +159,14 @@ internal fun FirstPostContent(
         if (post != null) {
             Spacer(Modifier.height(16.dp))
             PostBody(
-                post.body,
+                remember(post.body, post.poll) { post.readerBody() },
                 style = TextStyles.bodyLead.scaled(fontScale),
                 onImage = onImage,
                 onLink = onLink,
                 showImages = showImages,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
+            Column(Modifier.padding(horizontal = 16.dp)) { poll() }
             Row(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -192,6 +195,7 @@ internal fun ThreadFloor(
     onLink: (ContentBlock.Link) -> Unit,
     onAuthor: ((PostItem) -> Unit)?,
     onReply: () -> Unit,
+    poll: @Composable () -> Unit,
     votes: @Composable () -> Unit,
 ) {
     val rule = MaterialTheme.colors.onBackground.copy(alpha = RuleAlpha)
@@ -219,7 +223,11 @@ internal fun ThreadFloor(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(NameToBody))
-                PostBody(post.body, TextStyles.body.scaled(fontScale), onImage, onLink, showImages)
+                PostBody(
+                    remember(post.body, post.poll) { post.readerBody() },
+                    TextStyles.body.scaled(fontScale), onImage, onLink, showImages,
+                )
+                poll()
                 Spacer(Modifier.height(BodyToTime))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (post.postedAt > 0) PostTime(post.postedAt)
@@ -318,7 +326,7 @@ private fun PostBody(
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         blocks.forEachIndexed { index, block ->
             when (block) {
-                is ContentBlock.Text -> SelectionContainer { NgaStickerText(block.text, style, spans = block.spans) }
+                is ContentBlock.Text -> SelectionContainer { NgaStickerText(block.text, style, spans = block.spans, onLink = onLink) }
                 is ContentBlock.Quote -> CollapsiblePostBlock(
                     title = block.title,
                     body = block.body,

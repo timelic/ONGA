@@ -389,7 +389,8 @@ internal fun JSONObject.toAppThreadPage(
         } else if (ownerId != null && uid != ownerId) {
             invalidResponse()
         }
-        val blocks = ngaPostBody(row.string("content"))
+        val poll = parseThreadPoll(row.string("vote"), source.id)
+        val blocks = ngaPostBody(row.string("content"), hasPoll = poll != null)
         val pictured = blocks.inlineImageUrls()
         val attachments = row.optJSONArray("attches")?.objects().orEmpty().mapNotNull { item ->
             listImage(prefix, item.string("attachurl"))?.takeIf(pictured::add)?.let(ContentBlock::Image)
@@ -407,6 +408,7 @@ internal fun JSONObject.toAppThreadPage(
             postedAt = row.optLong("postdatetimestamp"),
             authorId = uid.takeIf { !hidden && it.matches(PositiveId) }.orEmpty(),
             votes = row.appVotes(),
+            poll = poll,
         )
     }.distinctBy(PostItem::id)
     if (authorAliases.size > 1) invalidResponse()

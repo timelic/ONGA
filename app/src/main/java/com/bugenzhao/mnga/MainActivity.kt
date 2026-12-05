@@ -325,6 +325,8 @@ private fun Reader(model: ReaderViewModel, appearance: AppearanceStore) {
                                 votesFor = { post -> state.changedVotes[PostVoteKey(view.topic.id, post.id)] ?: post.votes },
                                 votePending = { post -> PostVoteKey(view.topic.id, post.id) in state.pendingVotes },
                                 onVote = { post, vote -> model.voteOnFloor(view.navigationId, post.id, vote) },
+                                pollPending = state.pendingPoll != null,
+                                onSubmitPoll = { post, options -> model.submitPoll(view.navigationId, post.id, options) },
                                 fontScale = appearance.value.readingScale,
                                 authorOnly = view.authorOnly,
                                 onAuthorOnlyChange = { model.toggleAuthorOnly() },

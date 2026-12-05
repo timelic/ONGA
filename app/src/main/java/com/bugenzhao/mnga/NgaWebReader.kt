@@ -199,6 +199,7 @@ private data class WebPost(
     val body: String,
     val attachments: List<String>,
     val votes: PostVotes,
+    val poll: ThreadPoll? = null,
 )
 
 private data class WebThread(
@@ -232,7 +233,8 @@ private fun Element.toThread(source: TopicItem, requestedPage: Int, author: WebT
         WebPost(id, floor, it.value("authorid"), it.value("postdatetimestamp").toLongOrNull() ?: 0,
             it.child("content")?.textContent.orEmpty(),
             it.child("attachs")?.elements().orEmpty().mapNotNull { node -> webAttachment(node.value("attachurl")) },
-            PostVotes(netScore = it.value("score").toIntOrNull()))
+            PostVotes(netScore = it.value("score").toIntOrNull()),
+            parseThreadPoll(it.value("vote"), source.id))
     }
     return WebThread(topic, data.value("authorid"), posts, users, rows, pages, requestedPage.coerceAtMost(pages),
         data.value("author").decodeWebText()).toThreadPage(source, requestedPage, author)
@@ -262,7 +264,7 @@ private fun WebThread.toThreadPage(source: TopicItem, wanted: Int, author: WebTh
         val user = users[it.uid]
         val name = user?.name.orEmpty()
         val hidden = webAnonymous(it.uid, name) || (it.floor == 0 && hiddenRoot)
-        val body = ngaPostBody(it.body)
+        val body = ngaPostBody(it.body, hasPoll = it.poll != null)
         val included = body.inlineImageUrls()
         PostItem(
             id = it.pid,
@@ -274,6 +276,7 @@ private fun WebThread.toThreadPage(source: TopicItem, wanted: Int, author: WebTh
             postedAt = it.time,
             authorId = it.uid.takeIf { id -> !hidden && id.matches(PositiveWebId) }.orEmpty(),
             votes = it.votes,
+            poll = it.poll,
         )
     }.distinctBy(PostItem::id).sortedBy(PostItem::floor)
     val merged = source.copy(
@@ -348,6 +351,12 @@ private fun String.toHtmlThread(source: TopicItem, requestedPage: Int): ThreadPa
         if (args.size < 15) return@mapNotNull null
         floor to args
     }.toMap()
+    val polls = script.jsCalls("commonui.vote").mapNotNull { args ->
+        val floor = Regex("""\$\(['"]votec(\d+)['"]\)""").matchEntire(args.firstOrNull().orEmpty())
+            ?.groupValues?.get(1)?.toIntOrNull() ?: return@mapNotNull null
+        if (args.getOrNull(1)?.jsLiteral() != source.id) return@mapNotNull null
+        floor to parseThreadPoll(args.getOrNull(2).orEmpty().jsLiteral(), source.id)
+    }.toMap()
     val posts = document.select("tr.postrow").map { row ->
         val floor = row.selectFirst("a[name^=l]")?.attr("name")?.removePrefix("l")?.toIntOrNull()
             ?: webReaderError()
@@ -361,7 +370,7 @@ private fun String.toHtmlThread(source: TopicItem, requestedPage: Int): ThreadPa
             .mapNotNull { webAttachment(it.groupValues[2].jsUnescape()) }.toList()
         val scores = args.getOrNull(15)?.jsLiteral().orEmpty().split(',')
         WebPost(id, floor, args[13].jsLiteral(), args[14].jsLiteral().toLongOrNull() ?: 0, body, attachments,
-            PostVotes(netScore = scores.getOrNull(1)?.trim()?.toIntOrNull()))
+            PostVotes(netScore = scores.getOrNull(1)?.trim()?.toIntOrNull()), polls[floor])
     }
     val subject = document.getElementById("currentTopicName")?.text().orEmpty().ifBlank {
         document.getElementById("postsubject0")?.text().orEmpty()

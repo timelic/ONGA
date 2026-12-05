@@ -251,7 +251,11 @@ internal class NgaRepository(context: Context) {
                 PostVote.Dislike.value -> PostVote.Dislike
                 else -> PostVote.None
             }
-            if (mine == PostVote.None) post else post.copy(votes = post.votes.copy(mine = mine))
+            val poll = post.poll?.let { poll ->
+                val selected = localPollSelection(key, poll)
+                if (selected.isEmpty()) poll else poll.copy(hasVoted = true, chosen = poll.chosen.ifEmpty { selected })
+            }
+            post.copy(votes = post.votes.copy(mine = mine), poll = poll)
         })
     }
 
@@ -274,6 +278,35 @@ internal class NgaRepository(context: Context) {
         debugRoute("$route unavailable (${error.category})")
         null
     }
+
+    private fun localPollSelection(key: String, poll: ThreadPoll): Set<Long> {
+        val selected = postVotes.getString("poll:$key", null).orEmpty().split(',')
+            .mapNotNull { it.toLongOrNull() }.toSet()
+        return selected.takeIf(poll::allowsSelection).orEmpty()
+    }
+
+    suspend fun submitPoll(topic: TopicItem, post: PostItem, selected: Set<Long>): ThreadPoll =
+        serialized {
+            val account = requireSession()
+            val poll = requireNotNull(post.poll)
+            val key = voteStorageKey(account.uid, PostVoteKey(topic.id, post.id))
+            if (poll.closed || poll.hasVoted || !poll.allowsSelection(selected) || localPollSelection(key, poll).isNotEmpty()) {
+                throw NgaError("NGA", false, "投票已结束或选项不符合投票规则，请刷新帖子。")
+            }
+            webActions.submitPoll(account, topic.id, selected)
+            postVotes.edit().putString("poll:$key", selected.joinToString(",")).apply()
+            val previous = if (poll.resultsVisible(closed = false)) poll
+                else poll.copy(options = poll.options.map { it.copy(votes = null) }, voters = null)
+            val refreshed = try {
+                val page = post.floor.takeIf { it == 0 }?.let { 1 }
+                    ?: web.locatePost(post.id, account)?.page
+                page?.let { webReader.thread(account, topic, it, preferWeb = false) }
+                    ?.posts?.firstOrNull { it.id == post.id }?.poll
+            } catch (_: NgaError) {
+                null
+            }
+            (refreshed ?: previous).copy(hasVoted = true, chosen = refreshed?.chosen.orEmpty().ifEmpty { selected })
+        }
 
     suspend fun clearReadingCache() = serialized { readerStore.clear(currentUid) }
 

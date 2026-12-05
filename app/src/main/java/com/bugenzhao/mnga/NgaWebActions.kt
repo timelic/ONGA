@@ -52,6 +52,19 @@ internal class NgaWebActions(private val web: NgaWebApi) {
         return postVoteDelta(response, vote)
     }
 
+    fun submitPoll(session: NgaSession, topicId: String, selected: Set<Long>) {
+        require(topicId.matches(PositiveId) && selected.isNotEmpty() && selected.all { it > 0 })
+        val response = try {
+            web.request("/nuke.php", mapOf("__lib" to "vote", "__act" to "vote"), session, mapOf(
+                "tid" to topicId, "voteid" to selected.sorted().joinToString(","), "raw" to "3",
+            ), allowEmptyResult = false)
+        } catch (failure: NgaError) {
+            if (failure.signedOut || failure.category == "NGA") throw failure
+            pollOutcomeUnknown()
+        }
+        if (response.isNull("data") && response.isNull("result")) pollOutcomeUnknown()
+    }
+
     fun reply(session: NgaSession, topic: TopicItem, postId: String, content: String) {
         require(topic.id.matches(PositiveId) && content.isNotBlank())
         require(postId == "0" || postId.matches(PositiveId))
@@ -109,6 +122,9 @@ private fun JSONObject.favoriteRows(): List<JSONObject> {
 }
 
 private fun invalidFavorites(): Nothing = throw NgaError("Web API", false, "暂时无法读取 NGA 收藏。")
+
+private fun pollOutcomeUnknown(): Nothing =
+    throw NgaError("Poll Outcome Unknown", false, "暂时无法确认投票是否成功，请刷新帖子后查看。")
 
 private fun replyOutcomeUnknown(): Nothing =
     throw NgaError("Reply Outcome Unknown", false, "无法确认回帖是否已发出。请先查看帖子，再决定是否重试。")

@@ -119,9 +119,10 @@ data class PostItem(
     val postedAt: Long = 0L,
     val authorId: String = "",
     val votes: PostVotes = PostVotes(),
+    val poll: ThreadPoll? = null,
 )
 
-enum class PostTextFormat { Bold, Italic, Underline, Strike, Superscript, Subscript, Code, Color, Size }
+enum class PostTextFormat { Bold, Italic, Underline, Strike, Superscript, Subscript, Code, Color, Size, Link }
 
 data class PostTextSpan(val start: Int, val end: Int, val format: PostTextFormat, val value: String = "")
 

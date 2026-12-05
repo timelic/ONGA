@@ -123,6 +123,8 @@ internal fun OolongThread(
     votesFor: (PostItem) -> PostVotes,
     votePending: (PostItem) -> Boolean,
     onVote: (PostItem, PostVote) -> Unit,
+    pollPending: Boolean,
+    onSubmitPoll: (PostItem, Set<Long>) -> Unit,
     fontScale: Float = 1f,
     authorOnly: Boolean = false,
     onAuthorOnlyChange: ((Boolean) -> Unit)? = null,
@@ -152,6 +154,13 @@ internal fun OolongThread(
     floorFocus: FloorFocus? = null,
     onPostFocused: (FloorFocus) -> Unit = {},
 ) {
+    val pollContent: @Composable (PostItem) -> Unit = { post ->
+        post.poll?.let { poll ->
+            Box(Modifier.padding(top = 16.dp)) {
+                ThreadPollCard(poll, pollPending, cached) { onSubmitPoll(post, it) }
+            }
+        }
+    }
     val firstPost = remember(posts, reversed) { posts.firstOrNull { !reversed && it.floor == 0 } }
     val replies = remember(posts, firstPost) {
         if (firstPost == null) posts else posts.filter { it.id != firstPost.id }
@@ -285,6 +294,7 @@ internal fun OolongThread(
                             onImage = { image = it },
                             onLink = onLink,
                             onAuthor = onLeadAuthor,
+                            poll = { firstPost?.let { pollContent(it) } },
                             votes = {
                                 firstPost?.let { post ->
                                     FloorVoteActions(votesFor(post), votePending(post)) { onVote(post, it) }
@@ -324,6 +334,7 @@ internal fun OolongThread(
                         onLink = onLink,
                         onAuthor = authorAction.takeIf { onAuthor != null || onProfile != null && post.authorId.isNotBlank() },
                         onReply = { onFloorReply(post) },
+                        poll = { pollContent(post) },
                         votes = { FloorVoteActions(votesFor(post), votePending(post)) { onVote(post, it) } },
                     )
                 }

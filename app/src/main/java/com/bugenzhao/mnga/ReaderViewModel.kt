@@ -112,6 +112,7 @@ internal data class ReaderState(
     val thread: ThreadView? = null,
     val changedVotes: Map<PostVoteKey, PostVotes> = emptyMap(),
     val pendingVotes: Set<PostVoteKey> = emptySet(),
+    val pendingPoll: PostVoteKey? = null,
     val signedIn: Boolean = false,
     val loginVisible: Boolean = false,
     val loginChecking: Boolean = false,
@@ -1073,6 +1074,32 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
             } finally {
                 update { it.copy(pendingVotes = it.pendingVotes - key) }
                 voteJobs.remove(key)
+            }
+        }
+    }
+
+    fun submitPoll(navigationId: Int, postId: String, selected: Set<Long>) {
+        val current = state.value
+        val thread = current.thread?.takeIf { it.navigationId == navigationId && !it.cached } ?: return
+        if (!current.signedIn) { showLogin(); return }
+        if (current.pendingPoll != null) return
+        val post = thread.posts.firstOrNull { it.id == postId } ?: return
+        if (post.poll == null) return
+        val key = PostVoteKey(thread.topic.id, postId)
+        update { it.copy(pendingPoll = key) }
+        viewModelScope.launch {
+            try {
+                val result = repo.submitPoll(thread.topic, post, selected)
+                replaceThread(navigationId) { view ->
+                    view.copy(posts = view.posts.map { if (it.id == postId) it.copy(poll = result) else it })
+                }
+                update { it.copy(message = "投票成功") }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                update { it.copy(message = message(failure)) }
+                handleExpired(failure)
+            } finally {
+                update { it.copy(pendingPoll = null) }
             }
         }
     }

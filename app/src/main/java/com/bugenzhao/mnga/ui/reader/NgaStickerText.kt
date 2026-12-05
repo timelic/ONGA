@@ -8,12 +8,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.LocalContentAlpha
+import androidx.compose.material.MaterialTheme
 import androidx.compose.material.LocalContentColor
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -21,6 +23,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
@@ -33,6 +37,8 @@ import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.em
 import coil3.compose.AsyncImage
+import com.bugenzhao.mnga.ContentBlock
+import com.bugenzhao.mnga.safeLink
 import com.bugenzhao.mnga.PostTextFormat
 import com.bugenzhao.mnga.PostTextSpan
 
@@ -55,6 +61,7 @@ internal fun NgaStickerText(
     modifier: Modifier = Modifier,
     color: Color = Color.Unspecified,
     spans: List<PostTextSpan> = emptyList(),
+    onLink: ((ContentBlock.Link) -> Unit)? = null,
 ) {
     val hasStickers = "[s:" in text
     if (!hasStickers && spans.isEmpty()) {
@@ -67,7 +74,9 @@ internal fun NgaStickerText(
         remember(assets) { StickerAssets.names(assets) }
     } else emptySet()
     val ink = if (color == Color.Unspecified) LocalContentColor.current.copy(alpha = LocalContentAlpha.current) else color
-    val (annotated, images) = remember(text, files, ink, spans) {
+    val accent = MaterialTheme.colors.primary
+    val currentOnLink by rememberUpdatedState(onLink)
+    val (annotated, images) = remember(text, files, ink, spans, accent, onLink != null) {
         val images = mutableMapOf<String, InlineTextContent>()
         val annotated = buildAnnotatedString {
             val offsets = IntArray(text.length + 1)
@@ -104,10 +113,18 @@ internal fun NgaStickerText(
             appendPlain(text.length)
             for (span in spans) {
                 if (span.start !in text.indices || span.end !in (span.start + 1)..text.length) continue
-                val format = span.toComposeStyle() ?: continue
                 val from = offsets[span.start]
                 val to = offsets[span.end]
-                if (from < to) addStyle(format, from, to)
+                if (from >= to) continue
+                if (span.format == PostTextFormat.Link && onLink != null) {
+                    val url = safeLink(span.value) ?: continue
+                    val link = ContentBlock.Link(text.substring(span.start, span.end), url)
+                    addLink(LinkAnnotation.Clickable(url, TextLinkStyles(
+                        style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline),
+                    )) { currentOnLink?.invoke(link) }, from, to)
+                } else {
+                    span.toComposeStyle()?.let { addStyle(it, from, to) }
+                }
             }
         }
         annotated to images
@@ -124,6 +141,7 @@ private fun PostTextSpan.toComposeStyle(): SpanStyle? = when (format) {
     PostTextFormat.Subscript -> SpanStyle(fontSize = 0.75.em, baselineShift = BaselineShift.Subscript)
     PostTextFormat.Code -> SpanStyle(fontFamily = FontFamily.Monospace)
     PostTextFormat.Color -> parsePostColor(value)?.let { SpanStyle(color = it) }
+    PostTextFormat.Link -> null
     PostTextFormat.Size -> postSizeScale(value)?.let { SpanStyle(fontSize = it.em) }
 }
 

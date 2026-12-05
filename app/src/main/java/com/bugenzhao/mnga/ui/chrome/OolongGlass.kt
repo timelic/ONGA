@@ -212,6 +212,25 @@ internal fun Modifier.glassLens(shape: Shape, optics: GlassOptics): Modifier {
     )
 }
 
+/** A pressed control's lens samples its own track and labels. */
+@OptIn(ExperimentalHazeApi::class)
+@Composable
+internal fun Modifier.controlLens(state: HazeState, shape: Shape, alpha: Float, optics: GlassOptics): Modifier {
+    val style = remember(shape, alpha, optics) {
+        GlassStyle.clear.then {
+            shape(shape.circular())
+            backgroundColor(Color.Transparent)
+            optics(optics)
+            alpha(alpha)
+        }
+    }
+    return clip(shape).hazeGlass(
+        input = HazeInput.Sources(state),
+        style = style,
+        performanceMode = HazePerformanceMode.Quality,
+    )
+}
+
 @OptIn(ExperimentalHazeApi::class)
 internal fun liquidLensOptics(height: Dp): GlassOptics = GlassOptics.clear.copy(
     refractionDisplacement = height * 0.25f,

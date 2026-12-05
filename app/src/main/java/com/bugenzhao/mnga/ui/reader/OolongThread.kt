@@ -3,17 +3,22 @@ package com.bugenzhao.mnga.ui.reader
 import android.content.Intent
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -22,6 +27,7 @@ import androidx.compose.material.MaterialTheme
 import androidx.compose.material.Text
 import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -42,6 +48,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,6 +61,7 @@ import com.bugenzhao.mnga.TopicItem
 import com.bugenzhao.mnga.ui.chrome.TopBarRowHeight
 import com.bugenzhao.mnga.ui.chrome.oolongGlassContent
 import com.bugenzhao.mnga.ui.chrome.oolongPageScroll
+import com.bugenzhao.mnga.ui.settings.LocalOolongColors
 import kotlinx.coroutines.flow.first
 import oolong.core.designsystem.theme.LocalReduceMotion
 import oolong.core.designsystem.theme.Motion
@@ -148,20 +156,49 @@ internal fun OolongThread(
     hasMore: Boolean = false,
     loadingMore: Boolean = false,
     loadMoreError: String? = null,
+    refreshingReplies: Boolean = false,
     reversed: Boolean = false,
     onReverse: (() -> Unit)? = null,
     onLink: (ContentBlock.Link) -> Unit,
     floorFocus: FloorFocus? = null,
     onPostFocused: (FloorFocus) -> Unit = {},
 ) {
+    var expandedPolls by rememberSaveable(topic.id) { mutableStateOf(arrayListOf<String>()) }
     val pollContent: @Composable (PostItem) -> Unit = { post ->
         post.poll?.let { poll ->
             Box(Modifier.padding(top = 16.dp)) {
-                ThreadPollCard(poll, pollPending, cached) { onSubmitPoll(post, it) }
+                ThreadPollCard(
+                    poll, pollPending, cached,
+                    expanded = post.id in expandedPolls,
+                    onExpandedChange = { expanded ->
+                        expandedPolls = ArrayList(
+                            if (expanded) expandedPolls + post.id else expandedPolls - post.id,
+                        )
+                    },
+                    captureCollapseScroll = {
+                        val key = if (post.floor == 0) "first-post" else "floor-${post.id}"
+                        val item = scroll.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }
+                        val startOffset = scroll.firstVisibleItemScrollOffset
+                        if (item == null || item.index != scroll.firstVisibleItemIndex || startOffset == 0) null
+                        else {
+                            var offset = startOffset
+                            var following = true
+                            // Follow the shrinking card against its original scroll position.
+                            { removedHeight: Int ->
+                                if (scroll.isScrollInProgress) following = false
+                                val target = (startOffset - removedHeight).coerceAtLeast(0)
+                                if (following && target != offset) {
+                                    scroll.requestScrollToItem(item.index, target)
+                                    offset = target
+                                }
+                            }
+                        }
+                    },
+                ) { onSubmitPoll(post, it) }
             }
         }
     }
-    val firstPost = remember(posts, reversed) { posts.firstOrNull { !reversed && it.floor == 0 } }
+    val firstPost = remember(posts) { posts.firstOrNull { it.floor == 0 } }
     val replies = remember(posts, firstPost) {
         if (firstPost == null) posts else posts.filter { it.id != firstPost.id }
     }
@@ -181,7 +218,8 @@ internal fun OolongThread(
     }
     var image by remember(topic.id) { mutableStateOf<String?>(null) }
     val direction = LocalLayoutDirection.current
-    val showChrome = posts.isNotEmpty() || !loading && error == null || replyOpen
+    val showThread = posts.isNotEmpty() || refreshingReplies || !loading && error == null
+    val showChrome = showThread || replyOpen
     val allowChromeHide = showChrome && !replyOpen && !more
     val layoutPadding = PaddingValues(
         start = padding.calculateStartPadding(direction),
@@ -215,6 +253,20 @@ internal fun OolongThread(
             val stop = if (atEdge || hiddenOffset < capsuleTravel / 2) 0f else capsuleTravel
             if (hiddenOffset != stop) {
                 animate(hiddenOffset, stop, animationSpec = Motion.snap()) { value, _ -> hiddenOffset = value }
+            }
+        }
+    }
+    val changeSort = onReverse?.let { toggle ->
+        {
+            if (scroll.firstVisibleItemIndex > ReplyHeaderIndex) scroll.requestScrollToItem(ReplyHeaderIndex)
+            toggle()
+        }
+    }
+    val changeAuthor = onAuthorOnlyChange?.let { select ->
+        { value: Boolean ->
+            if (value != authorOnly) {
+                if (scroll.firstVisibleItemIndex > ReplyHeaderIndex) scroll.requestScrollToItem(ReplyHeaderIndex)
+                select(value)
             }
         }
     }
@@ -260,7 +312,7 @@ internal fun OolongThread(
     }
 
     Box(Modifier.fillMaxSize()) {
-        if (posts.isEmpty() && (loading || error != null)) {
+        if (!showThread) {
             Column(
                 modifier = Modifier.align(Alignment.Center).padding(layoutPadding),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -304,18 +356,26 @@ internal fun OolongThread(
                     }
                 }
                 item(key = ReplyHeaderKey) {
+                    val colors = LocalOolongColors.current
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth().background(colors.background)
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("回复 ${topic.replies}", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                        if (cached) {
-                            Text(
-                                "离线内容",
-                                modifier = Modifier.padding(start = 8.dp),
-                                color = MaterialTheme.colors.onBackground.copy(alpha = 0.60f),
-                                style = TextStyles.footnote,
-                            )
+                        Column {
+                            Text("回复 ${topic.replies}", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = colors.text)
+                            if (cached) Text("离线内容", color = colors.textSecondary, style = TextStyles.footnote)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        val density = LocalDensity.current
+                        val controlsDensity = if (density.fontScale <= 1.3f) density else Density(density.density, 1.3f)
+                        CompositionLocalProvider(LocalDensity provides controlsDensity) {
+                            if (changeSort != null) {
+                                ReplySortSwitch(reversed, onToggle = changeSort, modifier = Modifier.padding(end = 8.dp))
+                            }
+                            if (changeAuthor != null) {
+                                ReplyAuthorSegments(authorOnly, onAuthorOnlyChange = changeAuthor, modifier = Modifier.width(IntrinsicSize.Max))
+                            }
                         }
                     }
                 }
@@ -323,6 +383,9 @@ internal fun OolongThread(
                     ThreadFloor(
                         post = post,
                         topicId = topic.id,
+                        modifier = if (reduceMotion) Modifier else Modifier.animateItem(
+                            fadeInSpec = Motion.fadeIn(), fadeOutSpec = Motion.fadeOut(), placementSpec = null,
+                        ),
                         listState = scroll,
                         key = "floor-${post.id}",
                         stickyTopOffset = avatarStickOffset,
@@ -340,9 +403,15 @@ internal fun OolongThread(
                 }
                 when {
                     error != null -> item(key = "retry") {
-                        Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        val area = if (refreshingReplies) Modifier.fillParentMaxHeight() else Modifier
+                        Column(area.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(error, style = TextStyles.caption)
                             TextButton(onClick = onRetry) { Text("重试") }
+                        }
+                    }
+                    refreshingReplies && loading -> item(key = "reply-refresh") {
+                        Box(Modifier.fillParentMaxHeight().fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                            Box(Modifier.height(56.dp), contentAlignment = Alignment.Center) { WavyLoader() }
                         }
                     }
                     loadMoreError != null -> item(key = "append-error") {
@@ -398,11 +467,11 @@ internal fun OolongThread(
                     shareThread()
                 },
                 authorOnly = authorOnly,
-                onAuthorOnlyChange = onAuthorOnlyChange,
+                onAuthorOnlyChange = changeAuthor,
                 favorited = favorited,
                 onFavorite = onFavorite,
                 reversed = reversed,
-                onReverse = onReverse,
+                onReverse = changeSort,
                 startPadding = padding.calculateStartPadding(direction),
                 endPadding = padding.calculateEndPadding(direction),
                 bottomPadding = padding.calculateBottomPadding(),

@@ -21,7 +21,7 @@ private val ReplyPrefix = Regex("""^(?:Reply\s+to\b|Post\s+by\b|(?:回复|引用
 private val InlineReplyPrefix = Regex("""^(?:Reply\s+to\b|回复(?=[\s:：]))\s*[:：]?\s*""", RegexOption.IGNORE_CASE)
 private val ReplyDate = Regex("""\s*[（(]\d{4}[-/]\d{1,2}[-/]\d{1,2}[^)）]*[)）].*$""")
 private val BareUrl = Regex("""https?://[A-Za-z0-9%/._~?=&+#:@!;$'()*,-]+""", RegexOption.IGNORE_CASE)
-private val NonStandaloneUrls = setOf(PostTextFormat.Code, PostTextFormat.Link)
+private val NonAutoLinks = setOf(PostTextFormat.Code, PostTextFormat.Link)
 private val Number = Regex("""[0-9]+""")
 private val AnonymousAlias = Regex("""#anony_[a-f0-9]{32}""", RegexOption.IGNORE_CASE)
 private const val MaxNesting = 36
@@ -90,49 +90,37 @@ private class PostBodyParser(private val source: String) {
         val output = mutableListOf<ContentBlock>()
         val text = StringBuilder()
         val ranges = mutableListOf<PostTextSpan>()
-        fun push(raw: String, styles: List<Formatting>, inlineLinks: Boolean = false) {
+        fun push(raw: String, styles: List<Formatting>) {
             val value = raw.decodedEntities()
             if (value.isEmpty()) return
             val offset = text.length
             text.append(value)
             styles.forEach { ranges += PostTextSpan(offset, text.length, it.format, it.value) }
-            if (inlineLinks && styles.none { it.format == PostTextFormat.Code }) {
-                for (match in BareUrl.findAll(value)) {
-                    val link = match.value.bareLink() ?: continue
-                    val start = offset + match.range.first
-                    ranges += PostTextSpan(start, start + link.text.length, PostTextFormat.Link, link.url)
-                }
-            }
         }
+
         fun flush() {
-            fun addText(from: Int, end: Int) {
-                val value = text.substring(from, end)
-                val first = value.indexOfFirst { !it.isWhitespace() }
-                if (first < 0) return
-                val start = from + first
-                val last = from + value.indexOfLast { !it.isWhitespace() } + 1
-                val spans = ranges.mapNotNull { span ->
-                    val startOffset = maxOf(start, span.start)
-                    val endOffset = minOf(last, span.end)
-                    span.copy(start = startOffset - start, end = endOffset - start).takeIf { startOffset < endOffset }
+            val first = text.indexOfFirst { !it.isWhitespace() }
+            if (first >= 0) {
+                val last = text.indexOfLast { !it.isWhitespace() } + 1
+                for (match in BareUrl.findAll(text)) {
+                    val link = match.value.bareLink() ?: continue
+                    val start = match.range.first
+                    val end = start + link.text.length
+                    if (ranges.any { it.format in NonAutoLinks && it.start < end && it.end > start }) continue
+                    ranges += PostTextSpan(start, end, PostTextFormat.Link, link.url)
                 }
-                output.add(ContentBlock.Text(text.substring(start, last), spans))
+                val spans = ranges.mapNotNull { span ->
+                    val start = maxOf(first, span.start)
+                    val end = minOf(last, span.end)
+                    span.copy(start = start - first, end = end - first).takeIf { start < end }
+                }
+                output.add(ContentBlock.Text(text.substring(first, last), spans))
             }
-            var from = 0
-            for (match in BareUrl.findAll(text)) {
-                val start = match.range.first
-                if (ranges.any { it.format in NonStandaloneUrls && start in it.start until it.end }) continue
-                val link = match.value.bareLink() ?: continue
-                addText(from, start)
-                output.add(link)
-                from = start + link.text.length
-            }
-            addText(from, text.length)
             text.clear()
             ranges.clear()
         }
 
-        fun visit(from: Int, to: Int, styles: List<Formatting>, inListItem: Boolean = false) {
+        fun visit(from: Int, to: Int, styles: List<Formatting>) {
             var boundary = from
             var i = from
             while (i < to) {
@@ -141,7 +129,7 @@ private class PostBodyParser(private val source: String) {
                     i++
                     continue
                 }
-                push(source.substring(boundary, i), styles, inListItem)
+                push(source.substring(boundary, i), styles)
                 val (tag, close, after) = range
                 val attribute = tag.attribute.decodedEntities().trim()
                 val block = when (tag.name) {
@@ -170,7 +158,7 @@ private class PostBodyParser(private val source: String) {
                     else -> null
                 }
 
-                if (block is ContentBlock.Link && inListItem) {
+                if (block is ContentBlock.Link && !block.isOriginalFloor) {
                     push(block.text.replace("&", "&amp;"), styles + Formatting(PostTextFormat.Link, block.url))
                 } else if (block != null) {
                     flush()
@@ -187,10 +175,10 @@ private class PostBodyParser(private val source: String) {
                             (first until close).lastOrNull { !source[it].isWhitespace() }?.plus(1) ?: first
                         } else close
                         if (item) push("• ", styles)
-                        visit(first, last, next, inListItem = item || inListItem)
+                        visit(first, last, next)
                         if (text.lastOrNull() != '\n') push("\n", styles)
                     } else {
-                        visit(tag.body, close, next, inListItem)
+                        visit(tag.body, close, next)
                         when (tag.name) {
                             "table", "tr" -> push("\n", styles)
                             "td", "th" -> push(" ", styles)
@@ -200,7 +188,7 @@ private class PostBodyParser(private val source: String) {
                 i = range.after
                 boundary = i
             }
-            push(source.substring(boundary, to), styles, inListItem)
+            push(source.substring(boundary, to), styles)
         }
 
         if (depth >= MaxNesting) return listOf(ContentBlock.Text(plain(start, end)))

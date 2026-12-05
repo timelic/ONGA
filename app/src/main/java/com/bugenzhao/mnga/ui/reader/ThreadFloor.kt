@@ -197,12 +197,13 @@ internal fun ThreadFloor(
     onReply: () -> Unit,
     poll: @Composable () -> Unit,
     votes: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val rule = MaterialTheme.colors.onBackground.copy(alpha = RuleAlpha)
     var floorHeight by remember { mutableIntStateOf(0) }
     var badgeHeight by remember { mutableIntStateOf(0) }
 
-    Box(Modifier.fillMaxWidth().onSizeChanged { floorHeight = it.height }) {
+    Box(modifier.fillMaxWidth().onSizeChanged { floorHeight = it.height }) {
         Canvas(Modifier.matchParentSize()) {
             val x = (GutterStart + Gutter / 2).toPx()
             val badgeCenter = (FloorTop + FloorAvatarSize / 2).toPx()

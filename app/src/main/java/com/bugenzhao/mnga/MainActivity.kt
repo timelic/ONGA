@@ -310,7 +310,7 @@ private fun Reader(model: ReaderViewModel, appearance: AppearanceStore) {
                     Section.Thread -> {
                         val view = requireNotNull(route.thread)
                         val uriHandler = LocalUriHandler.current
-                        val scroll = rememberSaveable(view.authorOnly, view.reversed, saver = LazyListState.Saver) { LazyListState() }
+                        val scroll = rememberSaveable(view.navigationId, saver = LazyListState.Saver) { LazyListState() }
                         val board = state.threadForum(view.topic)
                         val boardName = board?.name ?: view.topic.forumName
                         val topBarHideProgress = { scroll.replyHeaderHideProgress() }
@@ -329,7 +329,7 @@ private fun Reader(model: ReaderViewModel, appearance: AppearanceStore) {
                                 onSubmitPoll = { post, options -> model.submitPoll(view.navigationId, post.id, options) },
                                 fontScale = appearance.value.readingScale,
                                 authorOnly = view.authorOnly,
-                                onAuthorOnlyChange = { model.toggleAuthorOnly() },
+                                onAuthorOnlyChange = model::setAuthorOnly,
                                 favorited = view.topic.favored,
                                 onFavorite = { model.toggleTopic(view.topic) },
                                 onReply = model::beginReply, showImages = model.reading.value.showImages,
@@ -341,6 +341,7 @@ private fun Reader(model: ReaderViewModel, appearance: AppearanceStore) {
                                 confirmSend = model.reading.value.confirmReply, onProfile = model::openPerson,
                                 onLoadMore = model::loadMoreThread, hasMore = view.hasMore,
                                 loadingMore = view.loadingMore, loadMoreError = view.loadMoreError,
+                                refreshingReplies = view.refreshingReplies,
                                 reversed = view.reversed, onReverse = model::toggleThreadOrder,
                                 onLink = { link ->
                                     if (!model.openPostLink(view.navigationId, link)) {

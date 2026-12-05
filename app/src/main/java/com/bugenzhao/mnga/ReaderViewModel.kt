@@ -33,6 +33,16 @@ internal data class ForumView(
 
 internal data class FloorFocus(val postId: String, val smooth: Boolean = false)
 
+internal data class ReplyQuery(val reversed: Boolean, val authorOnly: Boolean)
+
+internal data class LoadedReplies(
+    val posts: List<PostItem>,
+    val initialPage: Int,
+    val loadedPage: Int,
+    val pages: Int,
+    val cached: Boolean,
+)
+
 internal data class ThreadView(
     val topic: TopicItem,
     val navigationId: Int,
@@ -50,6 +60,8 @@ internal data class ThreadView(
     val cached: Boolean = false,
     val loading: Boolean = false,
     val error: String? = null,
+    val refreshingReplies: Boolean = false,
+    val replyQueries: Map<ReplyQuery, LoadedReplies> = emptyMap(),
 ) {
     val hasMore: Boolean
         get() = loadedPage > 0 && if (reversed) loadedPage > 1 else loadedPage < pages
@@ -391,21 +403,40 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
 
     fun toggleThreadOrder() {
         val view = state.value.thread ?: return
-        resetThread(view.copy(reversed = !view.reversed))
+        switchReplyQuery(view, ReplyQuery(reversed = !view.reversed, authorOnly = view.authorOnly))
     }
 
-    fun toggleAuthorOnly() {
+    fun setAuthorOnly(authorOnly: Boolean) {
         val view = state.value.thread ?: return
-        resetThread(view.copy(authorOnly = !view.authorOnly))
+        if (view.authorOnly == authorOnly) return
+        switchReplyQuery(view, ReplyQuery(reversed = view.reversed, authorOnly = authorOnly))
     }
 
-    private fun resetThread(view: ThreadView) {
+    private fun switchReplyQuery(view: ThreadView, query: ReplyQuery) {
         threadJob?.cancel()
+        val firstPost = view.posts.firstOrNull { it.floor == 0 }
+        val loaded = if (view.loadedPage > 0) {
+            LoadedReplies(view.posts.filter { it.floor != 0 }, view.initialPage, view.loadedPage, view.pages, view.cached)
+        } else null
+        val previousQuery = ReplyQuery(view.reversed, view.authorOnly)
+        val snapshots = if (loaded == null) view.replyQueries else view.replyQueries + (previousQuery to loaded)
+        // A one-page thread already has both ends, so changing its order needs no load.
+        val restored = snapshots[query] ?: loaded?.takeIf {
+            query.authorOnly == view.authorOnly && it.pages == 1
+        }?.let { it.copy(posts = it.posts.asReversed()) }
+        val currentPosts = view.posts.associateBy(PostItem::id)
+        val replies = restored?.posts.orEmpty().map { currentPosts[it.id] ?: it }
         replaceThread(view.navigationId) {
-            view.copy(initialPage = 1, link = null, floorFocus = null, loadedPage = 0, pages = 1, posts = emptyList(),
-                loading = false, loadingMore = false, cached = false, error = null, loadMoreError = null)
+            view.copy(
+                reversed = query.reversed, authorOnly = query.authorOnly,
+                initialPage = restored?.initialPage ?: 1, loadedPage = restored?.loadedPage ?: 0,
+                pages = restored?.pages ?: 1, posts = listOfNotNull(firstPost) + replies,
+                link = null, floorFocus = null, loading = false, loadingMore = false,
+                cached = restored?.cached ?: view.cached, error = null, loadMoreError = null,
+                refreshingReplies = restored == null, replyQueries = snapshots - query,
+            )
         }
-        loadThread()
+        if (restored == null) loadThread()
     }
 
     private fun loadThread(append: Boolean = false, floorLink: NgaLink.Thread? = null) {
@@ -465,13 +496,17 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
                         ThreadView(topic, nextNavigation, previous = view.copy(loading = false, loadingMore = false, floorFocus = null))
                     } else current
                     val rows = if (destination.reversed) result.posts.asReversed() else result.posts
-                    val previous = if (append) current.posts else emptyList()
-                    destination.copy(topic = topic, posts = (previous + rows).distinctBy(PostItem::id),
+                    val firstPost = rows.firstOrNull { it.floor == 0 }
+                        ?: current.posts.firstOrNull { !crossTopic && it.floor == 0 }
+                    val previous = if (append) current.posts.filter { it.floor != 0 } else emptyList()
+                    val replies = (previous + rows.filter { it.floor != 0 }).distinctBy(PostItem::id)
+                    destination.copy(topic = topic, posts = listOfNotNull(firstPost) + replies,
                         initialPage = if (floorLink != null) result.actualPage else destination.initialPage,
                         authorOnly = floorLink == null && destination.authorOnly,
                         loadedPage = result.actualPage, pages = result.pages, link = null,
                         floorFocus = target?.postId?.let(::FloorFocus) ?: current.floorFocus,
-                        cached = result.cached || (append && current.cached), loading = false, loadingMore = false)
+                        cached = result.cached || (append && current.cached), loading = false, loadingMore = false,
+                        refreshingReplies = false, replyQueries = if (floorLink != null) emptyMap() else destination.replyQueries)
                 }
             } catch (failure: Exception) {
                 if (failure is CancellationException) throw failure
@@ -1141,6 +1176,7 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         viewModelScope.launch {
             try {
                 repo.reply(thread.topic, postId, draft)
+                replaceThread(thread.navigationId) { it.copy(replyQueries = emptyMap()) }
                 update { it.copy(replying = false, replyTarget = null,
                     replyDrafts = it.replyDrafts - postId, message = "回复已发送") }
             } catch (failure: Exception) {

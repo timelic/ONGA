@@ -78,21 +78,59 @@ private val PollRulesAtEnd = Regex(
 )
 private val StandalonePollPrompt = Regex("""为你喜欢的[^\s，。！？]{1,24}投票吧[！!。]?""")
 
+private val PollResultLine = Regex("""\s+[0-9]+(?:人|票)(?:\s+[0-9]+(?:\.[0-9]+)?%)?$""")
+private val PollResultSummary = Regex(
+    """(?:共计\s*[0-9]+人投票\s*)?共计\s*[0-9]+票(?:\s+最多选择[0-9]+项)?(?:\s+结束时间\s+[0-9-]+\s+[0-9:]+)?(?:\s+(?:提交后|结束后)可查看结果)*""",
+)
+private val NonEmptyPollLine = Regex("""[^\r\n]+""")
+
+/** The App API can append a rendered copy of the options inside the post body. */
+private fun String.legacyPollRange(optionLabels: List<String>): IntRange? {
+    if ("投票" !in this) return null
+    val lines = NonEmptyPollLine.findAll(this).filter { it.value.isNotBlank() }.toList()
+    val heading = lines.indices.firstOrNull { start ->
+        lines[start].value.trim() == "投票" && start + optionLabels.size < lines.size &&
+            optionLabels.indices.all { index ->
+                val rendered = lines[start + 1 + index].value.trim()
+                rendered == optionLabels[index] || rendered.replace(PollResultLine, "") == optionLabels[index]
+            }
+    } ?: return null
+    val end = heading + 1 + optionLabels.size
+    val last = if (lines.getOrNull(end)?.value?.trim()?.matches(PollResultSummary) == true) end else end - 1
+    return lines[heading].range.first..lines[last].range.last
+}
+
+private fun ContentBlock.Text.without(range: IntRange): ContentBlock.Text? {
+    val removed = range.last + 1 - range.first
+    val result = text.removeRange(range)
+    val first = result.indexOfFirst { !it.isWhitespace() }
+    if (first < 0) return null
+    val end = result.indexOfLast { !it.isWhitespace() } + 1
+    fun offset(index: Int) = when {
+        index <= range.first -> index
+        index <= range.last -> range.first
+        else -> index - removed
+    }
+    return ContentBlock.Text(result.substring(first, end), spans.mapNotNull { span ->
+        val from = maxOf(first, offset(span.start))
+        val to = minOf(end, offset(span.end))
+        span.copy(start = from - first, end = to - first).takeIf { from < to }
+    })
+}
+
 internal fun PostItem.readerBody(): List<ContentBlock> {
     val poll = poll ?: return body
+    val optionLabels = poll.options.filterNot { it.heading }.map { it.label }
     fun tidy(blocks: List<ContentBlock>): List<ContentBlock> = blocks.mapNotNull { block ->
         when (block) {
             is ContentBlock.Text -> {
-                val rules = PollRulesAtEnd.find(block.text)
+                val draft = block.text.legacyPollRange(optionLabels)?.let { block.without(it) ?: return@mapNotNull null }
+                    ?: block
+                val rules = PollRulesAtEnd.find(draft.text)
                 when {
-                    StandalonePollPrompt.matches(block.text.trim()) -> null
-                    rules == null || !poll.afterVoting || rules.groupValues[1].toIntOrNull() != poll.maxSelections -> block
-                    else -> {
-                        val prefix = block.text.substring(0, rules.range.first).trimEnd()
-                        if (prefix.isEmpty()) null else ContentBlock.Text(prefix, block.spans.mapNotNull { span ->
-                            span.takeIf { it.start < prefix.length }?.copy(end = minOf(span.end, prefix.length))
-                        })
-                    }
+                    StandalonePollPrompt.matches(draft.text.trim()) -> null
+                    rules == null || !poll.afterVoting || rules.groupValues[1].toIntOrNull() != poll.maxSelections -> draft
+                    else -> draft.without(rules.range)
                 }
             }
             is ContentBlock.Quote -> {

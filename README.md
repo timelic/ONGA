@@ -54,6 +54,12 @@ export NGA_PILOT_SIGNING_PASSWORD='密钥库密码'
 
 Release APK 位于 `app/build/outputs/apk/release/`。使用相同的应用 ID 和签名覆盖安装，可以沿用原安装中的会话和本机数据。
 
+已安装使用本机调试密钥签名的 `local.bunga.preview` 时，可以用同一密钥构建 Release APK 来测量真机性能。
+
+```bash
+./gradlew :app:assembleRelease -PapplicationIdOverride=local.bunga.preview -PsignPreviewRelease=true
+```
+
 ## 项目结构
 
 - `app/src/main/java/com/bugenzhao/mnga/` 包含 NGA 接口、数据模型、本机缓存和应用状态。

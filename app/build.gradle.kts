@@ -18,6 +18,10 @@ android {
     }
 
     val pilotKeystore = providers.gradleProperty("pilotKeystore")
+    val signPreviewRelease = providers.gradleProperty("signPreviewRelease").map(String::toBoolean).getOrElse(false)
+    require(!signPreviewRelease || (defaultConfig.applicationId == "local.bunga.preview" && !pilotKeystore.isPresent)) {
+        "signPreviewRelease requires applicationIdOverride=local.bunga.preview and no pilotKeystore"
+    }
     if (pilotKeystore.isPresent) {
         signingConfigs.create("pilot") {
             storeFile = file(pilotKeystore.get())
@@ -29,8 +33,10 @@ android {
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.findByName("pilot")
-            isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName(if (signPreviewRelease) "debug" else "pilot")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         }
         debug {
             signingConfigs.findByName("pilot")?.let { signingConfig = it }
@@ -62,6 +68,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.jsoup:jsoup:1.22.2")
     implementation("androidx.emoji2:emoji2-bundled:1.7.0")

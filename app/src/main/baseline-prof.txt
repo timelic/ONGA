@@ -1,0 +1,25 @@
+# Cold launch and the main scaffold.
+Lcom/bugenzhao/mnga/MainActivity;
+HSPLcom/bugenzhao/mnga/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/bugenzhao/mnga/MainActivityKt;->Reader(**)V
+SPLcom/bugenzhao/mnga/ui/chrome/OolongContextMenuKt;->OolongMenuHost(**)V
+HSPLcom/bugenzhao/mnga/ui/chrome/OolongScaffoldKt;->OolongScaffold(**)V
+HPLcom/bugenzhao/mnga/ui/chrome/OolongScaffoldKt;->OolongTitleRow(**)V
+SPLcom/bugenzhao/mnga/ReaderViewModel;->loadHome()V
+
+# First scroll on the forums tab and the shared scroll and glass modifiers.
+HSPLcom/bugenzhao/mnga/ui/discover/OolongHomeKt;->**(**)**
+HPLcom/bugenzhao/mnga/ui/chrome/OolongPageScroll;->**(**)**
+HPLcom/bugenzhao/mnga/ui/chrome/OolongPageScrollKt;->oolongPageScroll(**)**
+HPLcom/bugenzhao/mnga/ui/chrome/OolongGlassKt;->topBarGlass(**)**
+HPLcom/bugenzhao/mnga/ui/chrome/OolongGlassKt;->floatingGlass(**)**
+
+# First switch between the four main tabs.
+HSPLcom/bugenzhao/mnga/ui/chrome/FloatingNavBarKt;->FloatingNavBar(**)V
+HPLcom/bugenzhao/mnga/ui/chrome/ElasticPress;->**(**)**
+HPLcom/bugenzhao/mnga/ReaderViewModel;->selectTab(I)V
+HPLcom/bugenzhao/mnga/ui/discover/OolongFeedKt;->OolongHot(**)V
+HPLcom/bugenzhao/mnga/ui/discover/OolongFeedKt;->FeedSurface(**)V
+HPLcom/bugenzhao/mnga/ui/discover/OolongFeedKt;->FeedCard(**)V
+HPLcom/bugenzhao/mnga/SecondaryPagesKt;->NotificationPage(**)V
+HPLcom/bugenzhao/mnga/SecondaryPagesKt;->ProfilePage(**)V

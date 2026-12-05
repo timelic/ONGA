@@ -1,6 +1,10 @@
 // Adapted from Oolong's ui/reply/ReplyChrome.kt and ReplyComposer.kt, GPL-3.0.
 package com.bugenzhao.mnga.ui.reader
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.layout.onSizeChanged
+import com.bugenzhao.mnga.ui.chrome.LocalToastFloors
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -115,6 +119,9 @@ internal fun ReaderReplyChrome(
     bottomPadding: Dp,
     modifier: Modifier = Modifier,
 ) {
+    val floors = LocalToastFloors.current
+    val floorOwner = remember { Any() }
+    DisposableEffect(floors) { onDispose { floors?.remove(floorOwner) } }
     val reduceMotion = LocalReduceMotion.current
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
@@ -145,7 +152,7 @@ internal fun ReaderReplyChrome(
     val side = lerp(lerp(ReplySideMargin, ReplyBottomMargin, progress), 0.dp, dock)
     val bottom = maxOf(bottomPadding, ime) + lerp(ReplyBottomMargin, 0.dp, dock)
     BoxWithConstraints(
-        modifier.fillMaxWidth().padding(start = startPadding + side, end = endPadding + side, bottom = bottom),
+        modifier.onSizeChanged { floors?.report(floorOwner, it.height) }.fillMaxWidth().padding(start = startPadding + side, end = endPadding + side, bottom = bottom),
         contentAlignment = Alignment.BottomEnd,
     ) {
         val actionsAtRest = ReplyCapsuleHeight

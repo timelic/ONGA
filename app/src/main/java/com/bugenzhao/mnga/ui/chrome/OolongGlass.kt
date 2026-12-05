@@ -4,6 +4,12 @@ package com.bugenzhao.mnga.ui.chrome
 import android.content.res.Configuration
 import android.os.Build
 import androidx.compose.animation.core.snap
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.InteractionSource
@@ -82,12 +88,12 @@ private fun tier(): Tier {
 private const val LensTargetZIndex = 1f
 
 @OptIn(ExperimentalHazeApi::class)
-internal class GlassSource(val state: HazeState) {
-    val input = HazeInput.Sources(state)
+internal class GlassSource(val state: HazeState, val key: Any? = null) {
+    val input = if (key == null) HazeInput.Sources(state) else HazeInput.Sources(state, HazeSourceSelection.Behind.where { it.key === key })
     // A lens above the pill samples it, whereas the pill itself samples only the page.
     val belowLensTargets = HazeInput.Sources(
         state,
-        HazeSourceSelection.Behind.where { it.zIndex < LensTargetZIndex },
+        HazeSourceSelection.Behind.where { it.zIndex < LensTargetZIndex && (key == null || it.key === key) },
     )
 }
 
@@ -317,3 +323,41 @@ private fun scrollEdgeTint(color: Color, alpha: Float, heldTo: Float = 0f) = Bru
         t to color.copy(alpha = alpha * (1f - gone))
     },
 )
+
+
+internal val LocalPressedByGlass = staticCompositionLocalOf { false }
+
+/** Clear, dimmed glass for chrome over media. */
+@OptIn(ExperimentalHazeApi::class)
+@Composable
+fun Modifier.mediaGlass(shape: Shape, pressable: Boolean = false): Modifier {
+    val source = LocalGlassSource.current
+    val interactions = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val watch = if (pressable) Modifier.pointerInput(interactions) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val press = PressInteraction.Press(down.position)
+            interactions.tryEmit(press)
+            try { do { val event = awaitPointerEvent(PointerEventPass.Initial) } while (event.changes.any { it.pressed }) }
+            finally { interactions.tryEmit(PressInteraction.Release(press)) }
+        }
+    } else Modifier
+    if (source == null || tier() != Tier.Glass) return then(watch).floatingGlass(shape, if (pressable) interactions else null)
+    val style = remember(shape, pressable) {
+        GlassStyle.clear.then {
+            shape(shape.circular())
+            backgroundColor(Color.Black)
+            tint(Color.Black.copy(alpha = 0.35f))
+            lightPosition(LightAbove)
+            if (pressable) pressed {
+                animate(toSpec = Motion.press(), fromSpec = Motion.release()) {
+                    lightingIntensity(1f)
+                    whitePointDelta(0.06f)
+                }
+            }
+        }
+    }
+    return then(watch).clip(shape).hazeGlass(input = source.input, style = style,
+        interactionSource = if (pressable) interactions else null,
+        interactionTransformTarget = GlassTransformTarget.MaterialAndContent)
+}

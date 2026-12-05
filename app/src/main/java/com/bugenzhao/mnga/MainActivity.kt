@@ -26,7 +26,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.AlertDialog
 import androidx.compose.material.Icon
 import androidx.compose.material.IconButton
-import androidx.compose.material.Snackbar
 import androidx.compose.material.Text
 import androidx.compose.material.TextButton
 import androidx.compose.material.icons.Icons
@@ -51,7 +50,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bugenzhao.mnga.auth.LoginPanel
-import com.bugenzhao.mnga.ui.chrome.OolongMenuHost
+import com.bugenzhao.mnga.ui.chrome.AppToast
+import com.bugenzhao.mnga.ui.photo.PhotoViewerHost
 import com.bugenzhao.mnga.ui.chrome.OolongScaffold
 import com.bugenzhao.mnga.ui.discover.OolongForum
 import com.bugenzhao.mnga.ui.discover.OolongHome
@@ -80,7 +80,7 @@ class MainActivity : ComponentActivity() {
         val appearance = AppearanceStore(applicationContext)
         enableEdgeToEdge()
         setContent {
-            OolongTheme(appearance.value) { OolongMenuHost { Reader(model, appearance) } }
+            OolongTheme(appearance.value) { AppToast.Host { PhotoViewerHost { Reader(model, appearance) } } }
         }
     }
 }
@@ -452,11 +452,12 @@ private fun Reader(model: ReaderViewModel, appearance: AppearanceStore) {
                 dismissButton = { TextButton(onClick = { confirmClearCache = false }) { Text("取消") } },
             )
         }
-        val message = state.message ?: state.replyError
-        if (message != null && !state.replying) {
-            Snackbar(Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 104.dp)) { Text(message) }
+        LaunchedEffect(state.message) {
+            state.message?.let { AppToast.post(it); model.clearMessage() }
         }
-        LaunchedEffect(state.message) { if (state.message != null) { delay(3000); model.clearMessage() } }
+        LaunchedEffect(state.replyError, state.replying) {
+            if (!state.replying) state.replyError?.let { AppToast.post(it) }
+        }
     }
 }
 

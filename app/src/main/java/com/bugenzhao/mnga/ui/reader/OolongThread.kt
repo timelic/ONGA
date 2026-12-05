@@ -1,5 +1,12 @@
 package com.bugenzhao.mnga.ui.reader
 
+import com.bugenzhao.mnga.readerBody
+import com.bugenzhao.mnga.ui.photo.LocalPhotoViewer
+import com.bugenzhao.mnga.ui.photo.PhotoItem
+import com.bugenzhao.mnga.ui.photo.PhotoFloors
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+
 import android.content.Intent
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
@@ -216,7 +223,46 @@ internal fun OolongThread(
         firstPost != null && onAuthor != null -> ({ onAuthor(firstPost) })
         else -> null
     }
-    var image by remember(topic.id) { mutableStateOf<String?>(null) }
+    val viewer = LocalPhotoViewer.current
+    val scope = rememberCoroutineScope()
+    val photoItems = remember(firstPost, replies) {
+        (listOfNotNull(firstPost) + replies).flatMap { post ->
+            val blocks = post.readerBody()
+            val text = buildString {
+                fun collect(items: List<ContentBlock>) { items.forEach { block -> when (block) {
+                    is ContentBlock.Text -> { append(block.text); append(' ') }
+                    is ContentBlock.Link -> { append(block.text); append(' ') }
+                    is ContentBlock.Quote -> collect(block.body)
+                    is ContentBlock.Fold -> collect(block.body)
+                    else -> Unit
+                } } }
+                collect(blocks)
+            }.trim().take(300).ifBlank { null }
+            val photos = mutableListOf<PhotoItem>()
+            fun collect(items: List<ContentBlock>, prefix: String) { items.forEachIndexed { index, block ->
+                val id = "$prefix-$index"
+                when (block) {
+                    is ContentBlock.Image -> photos.add(PhotoItem(id, block.url, post.author, text, post.floor, post.id))
+                    is ContentBlock.Quote -> collect(block.body, id)
+                    is ContentBlock.Fold -> collect(block.body, id)
+                    else -> Unit
+                }
+            } }
+            collect(blocks, "post-${post.id}")
+            photos
+        }
+    }
+    val floors = remember(firstPost, replies, scroll, scope) { object : PhotoFloors {
+        override fun floorOf(postId: String) = (listOfNotNull(firstPost) + replies).firstOrNull { it.id == postId }?.floor
+        override fun show(postId: String) {
+            val index = if (firstPost?.id == postId) 0 else replies.indexOfFirst { it.id == postId }.let { if (it < 0) return else it + 2 }
+            scope.launch { scroll.scrollToItem(index) }
+        }
+    } }
+    val openPhoto: (String, androidx.compose.ui.geometry.Rect?, coil3.memory.MemoryCache.Key?, Float) -> Unit = { id, bounds, thumbnail, aspect ->
+        val index = photoItems.indexOfFirst { it.id == id }
+        if (index >= 0) viewer?.open(photoItems, index, bounds, thumbnail, aspect, floors)
+    }
     val direction = LocalLayoutDirection.current
     val showThread = posts.isNotEmpty() || refreshingReplies || !loading && error == null
     val showChrome = showThread || replyOpen
@@ -343,7 +389,7 @@ internal fun OolongThread(
                             postedAt = topic.publishedAt,
                             fontScale = fontScale,
                             showImages = showImages,
-                            onImage = { image = it },
+                            onImage = openPhoto,
                             onLink = onLink,
                             onAuthor = onLeadAuthor,
                             poll = { firstPost?.let { pollContent(it) } },
@@ -393,7 +439,7 @@ internal fun OolongThread(
                         endsRule = index == replies.lastIndex,
                         fontScale = fontScale,
                         showImages = showImages,
-                        onImage = { image = it },
+                        onImage = openPhoto,
                         onLink = onLink,
                         onAuthor = authorAction.takeIf { onAuthor != null || onProfile != null && post.authorId.isNotBlank() },
                         onReply = { onFloorReply(post) },
@@ -479,5 +525,4 @@ internal fun OolongThread(
             )
         }
     }
-    image?.let { ReaderImageViewer(it, onClose = { image = null }) }
 }

@@ -117,6 +117,13 @@ fun OolongScaffold(
     val top = with(density) { systemBars.getTop(this).toDp() }
     val bottom = with(density) { systemBars.getBottom(this).toDp() }
 
+    val toastFloors = LocalToastFloors.current
+    val toastOwner = remember { Any() }
+    val toastFloor = with(density) { (bottom + if (tabs) FloatingNavBarHeight else 0.dp).roundToPx() }
+    androidx.compose.runtime.SideEffect { toastFloors?.report(toastOwner, toastFloor) }
+    androidx.compose.runtime.DisposableEffect(toastFloors, toastOwner) {
+        onDispose { toastFloors?.remove(toastOwner) }
+    }
     val pageScroll = remember(title, selectedTab) { OolongPageScroll() }
     var compactWalk by remember(title, selectedTab) { mutableFloatStateOf(0f) }
     val revealPx = with(density) { TopBarEdgeReveal.toPx().coerceAtLeast(1f) }

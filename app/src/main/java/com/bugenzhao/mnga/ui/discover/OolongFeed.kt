@@ -2,6 +2,14 @@ package com.bugenzhao.mnga.ui.discover
 
 // Adapted from Oolong at caaa39ef: ui/components/FeedCard.kt, ui/designsystem/Headers.kt,
 // ui/main/explore/personalized/PersonalizedPage.kt, and ui/forum/{ForumChrome,ForumThreadList}.kt.
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import coil3.memory.MemoryCache
+import com.bugenzhao.mnga.ui.photo.LocalPhotoViewer
+import com.bugenzhao.mnga.ui.photo.PhotoItem
+
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -273,7 +281,7 @@ private fun FeedCard(
         content = {
             Column {
                 ThreadContent(title = topic.title, abstractText = topic.summary)
-                ThreadPhotos(topic.previewImages)
+                ThreadPhotos(topic)
             }
         },
         action = {
@@ -401,8 +409,11 @@ private fun ThreadBadges(board: String?, tags: List<String>, onTag: (String) -> 
 }
 
 @Composable
-private fun ThreadPhotos(images: List<String>) {
-    val photos = remember(images) { images.filter(String::isNotBlank).distinct() }
+private fun ThreadPhotos(topic: TopicItem) {
+    val photos = remember(topic.previewImages) { topic.previewImages.filter(String::isNotBlank) }
+    val items = remember(topic.id, topic.author, topic.title, photos) { photos.mapIndexed { index, url ->
+        PhotoItem("feed-${topic.id}-$index", url, topic.author, topic.title)
+    } }
     val animate = !LocalReduceMotion.current
     // Keep decoded image dimensions out of list measurements. The outer size settles when
     // the detail lookup fills in the URLs, and Coil fades just the image within its reserved tile.
@@ -412,15 +423,15 @@ private fun ThreadPhotos(images: List<String>) {
         Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
             when {
                 photos.size == 1 -> ThreadPhoto(
-                    photos[0], 0,
+                    items, 0,
                     Modifier.fillMaxWidth().heightIn(max = 220.dp).aspectRatio(16f / 9), animate,
                 )
                 photos.size > 1 -> {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         val shown = photos.take(3)
-                        shown.forEachIndexed { index, photo ->
+                        shown.forEachIndexed { index, _ ->
                             Box(Modifier.weight(1f).aspectRatio(1f)) {
-                                ThreadPhoto(photo, index, Modifier.matchParentSize(), animate)
+                                ThreadPhoto(items, index, Modifier.matchParentSize(), animate)
                                 if (index == shown.lastIndex && photos.size > shown.size) {
                                     Text(
                                         "+${photos.size - shown.size}",
@@ -441,7 +452,14 @@ private fun ThreadPhotos(images: List<String>) {
 }
 
 @Composable
-private fun ThreadPhoto(url: String, index: Int, modifier: Modifier, crossfade: Boolean) {
+private fun ThreadPhoto(items: List<PhotoItem>, index: Int, modifier: Modifier, crossfade: Boolean) {
+    val item = items[index]
+    val url = item.url
+    val viewer = LocalPhotoViewer.current
+    var bounds by remember(item.id) { mutableStateOf<Rect?>(null) }
+    var thumbnail by remember(item.id) { mutableStateOf<MemoryCache.Key?>(null) }
+    var aspect by remember(item.id) { mutableStateOf(0f) }
+    DisposableEffect(viewer, item.id) { onDispose { viewer?.place(item.id, null) } }
     // Oolong's Images.kt uses the same flat fill while a correctly sized tile loads.
     val colors = LocalOolongColors.current
     val context = LocalContext.current
@@ -459,7 +477,10 @@ private fun ThreadPhoto(url: String, index: Int, modifier: Modifier, crossfade: 
         }
     }
     val placeholder = remember(colors.inset) { ColorPainter(colors.inset) }
-    Box(modifier.clip(Corners.sm).background(colors.inset), contentAlignment = Alignment.Center) {
+    Box(modifier.onGloballyPositioned { bounds = it.boundsInWindow(); viewer?.place(item.id, bounds, !it.boundsInWindow().isEmpty) }
+        .clip(Corners.sm).background(colors.inset).clickable {
+            if (failure == null) viewer?.open(items, index, bounds, thumbnail, aspect) else attempt++
+        }, contentAlignment = Alignment.Center) {
         AsyncImage(
             model = request,
             contentDescription = "帖子预览图 ${index + 1}",
@@ -468,7 +489,12 @@ private fun ThreadPhoto(url: String, index: Int, modifier: Modifier, crossfade: 
             error = placeholder,
             contentScale = ContentScale.Crop,
             onLoading = { failure = null },
-            onSuccess = { failure = null },
+            onSuccess = { state ->
+                failure = null
+                thumbnail = state.result.memoryCacheKey
+                val image = state.result.image
+                aspect = if (image.width > 0) image.height.toFloat() / image.width else 0f
+            },
             onError = { failure = it.result.throwable },
         )
         if (failure != null) {

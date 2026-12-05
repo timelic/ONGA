@@ -1,13 +1,16 @@
 package com.bugenzhao.mnga.ui.reader
 
 import android.text.format.DateUtils
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import coil3.memory.MemoryCache
+import com.bugenzhao.mnga.ui.photo.LocalPhotoViewer
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,7 +23,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -31,18 +33,14 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.CircularProgressIndicator
 import androidx.compose.material.Icon
-import androidx.compose.material.IconButton
 import androidx.compose.material.MaterialTheme
-import androidx.compose.material.Surface
 import androidx.compose.material.Text
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,7 +52,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
@@ -69,9 +66,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import coil3.compose.AsyncImage
 import coil3.compose.SubcomposeAsyncImage
 import com.bugenzhao.mnga.ui.avatar.NgaAvatar
 import com.bugenzhao.mnga.ContentBlock
@@ -112,7 +106,7 @@ internal fun FirstPostContent(
     postedAt: Long,
     fontScale: Float,
     showImages: Boolean,
-    onImage: (String) -> Unit,
+    onImage: (String, Rect?, MemoryCache.Key?, Float) -> Unit,
     onLink: (ContentBlock.Link) -> Unit,
     onAuthor: (() -> Unit)?,
     poll: @Composable () -> Unit,
@@ -164,6 +158,7 @@ internal fun FirstPostContent(
                 onImage = onImage,
                 onLink = onLink,
                 showImages = showImages,
+                photoPrefix = "post-${post.id}",
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
             Column(Modifier.padding(horizontal = 16.dp)) { poll() }
@@ -191,7 +186,7 @@ internal fun ThreadFloor(
     endsRule: Boolean,
     fontScale: Float,
     showImages: Boolean,
-    onImage: (String) -> Unit,
+    onImage: (String, Rect?, MemoryCache.Key?, Float) -> Unit,
     onLink: (ContentBlock.Link) -> Unit,
     onAuthor: ((PostItem) -> Unit)?,
     onReply: () -> Unit,
@@ -226,7 +221,7 @@ internal fun ThreadFloor(
                 Spacer(Modifier.height(NameToBody))
                 PostBody(
                     remember(post.body, post.poll) { post.readerBody() },
-                    TextStyles.body.scaled(fontScale), onImage, onLink, showImages,
+                    TextStyles.body.scaled(fontScale), onImage, onLink, showImages, photoPrefix = "post-${post.id}",
                 )
                 poll()
                 Spacer(Modifier.height(BodyToTime))
@@ -319,10 +314,11 @@ private fun PostTime(postedAt: Long) {
 private fun PostBody(
     blocks: List<ContentBlock>,
     style: TextStyle,
-    onImage: (String) -> Unit,
+    onImage: (String, Rect?, MemoryCache.Key?, Float) -> Unit,
     onLink: (ContentBlock.Link) -> Unit,
     showImages: Boolean,
     modifier: Modifier = Modifier,
+    photoPrefix: String,
 ) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         blocks.forEachIndexed { index, block ->
@@ -337,8 +333,15 @@ private fun PostBody(
                     onImage = onImage,
                     onLink = onLink,
                     showImages = showImages,
+                    photoPrefix = "$photoPrefix-$index",
                 )
                 is ContentBlock.Image -> {
+                    val id = "$photoPrefix-$index"
+                    val viewer = LocalPhotoViewer.current
+                    var bounds by remember(id) { mutableStateOf<Rect?>(null) }
+                    var thumbnail by remember(id) { mutableStateOf<MemoryCache.Key?>(null) }
+                    var aspect by remember(id) { mutableStateOf(0f) }
+                    DisposableEffect(viewer, id) { onDispose { viewer?.place(id, null) } }
                     val press = remember { MutableInteractionSource() }
                     val shape = SmoothCornerShape(8.dp)
                     var revealed by rememberSaveable(block.url, showImages) { mutableStateOf(false) }
@@ -347,13 +350,19 @@ private fun PostBody(
                             model = block.url,
                             contentDescription = "帖子图片",
                             contentScale = ContentScale.Fit,
+                            onSuccess = { state ->
+                                thumbnail = state.result.memoryCacheKey
+                                val image = state.result.image
+                                aspect = if (image.width > 0) image.height.toFloat() / image.width else 0f
+                            },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 440.dp)
+                                .onGloballyPositioned { bounds = it.boundsInWindow(); viewer?.place(id, bounds, !it.boundsInWindow().isEmpty) }
                                 .pressScale(press).clip(shape).clickable(
                                     role = Role.Button,
                                     onClickLabel = "查看大图",
                                     interactionSource = press,
                                     indication = PressFeedback.overlay(shape),
-                                ) { onImage(block.url) },
+                                ) { onImage(id, bounds, thumbnail, aspect) },
                             loading = { ImagePlaceholder { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) } },
                             error = { ImagePlaceholder { Text("图片加载失败", style = TextStyles.footnote) } },
                         )
@@ -397,6 +406,7 @@ private fun PostBody(
                     onImage = onImage,
                     onLink = onLink,
                     showImages = showImages,
+                    photoPrefix = "$photoPrefix-$index",
                 )
             }
         }
@@ -410,9 +420,10 @@ private fun CollapsiblePostBlock(
     index: Int,
     quote: Boolean,
     style: TextStyle,
-    onImage: (String) -> Unit,
+    onImage: (String, Rect?, MemoryCache.Key?, Float) -> Unit,
     onLink: (ContentBlock.Link) -> Unit,
     showImages: Boolean,
+    photoPrefix: String,
 ) {
     var expanded by rememberSaveable(index, title) { mutableStateOf(false) }
     val shape = SmoothCornerShape(8.dp)
@@ -445,7 +456,7 @@ private fun CollapsiblePostBlock(
         }
         val content: @Composable () -> Unit = {
             PostBody(body, style, onImage, onLink, showImages,
-                Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp))
+                Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp), photoPrefix = photoPrefix)
         }
         if (LocalReduceMotion.current) {
             if (expanded) content()
@@ -462,58 +473,6 @@ private fun ImagePlaceholder(content: @Composable () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         content()
-    }
-}
-
-@Composable
-internal fun ReaderImageViewer(url: String, onClose: () -> Unit) {
-    Dialog(onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = Color.Black, contentColor = Color.White) {
-            Box(Modifier.fillMaxSize().safeDrawingPadding()) {
-                var scale by remember(url) { mutableFloatStateOf(1f) }
-                var position by remember(url) { mutableStateOf(Offset.Zero) }
-                var dimensions by remember(url) { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
-                val zoom = rememberTransformableState { zoomChange, pan, _ ->
-                    scale = (scale * zoomChange).coerceIn(1f, 5f)
-                    val maxX = dimensions.width * (scale - 1f) / 2f
-                    val maxY = dimensions.height * (scale - 1f) / 2f
-                    position = Offset(
-                        (position.x + pan.x).coerceIn(-maxX, maxX),
-                        (position.y + pan.y).coerceIn(-maxY, maxY),
-                    )
-                }
-                Box(
-                    modifier = Modifier.fillMaxSize().onSizeChanged { dimensions = it }
-                        .transformable(zoom)
-                        .pointerInput(url) {
-                            detectTapGestures(
-                                onDoubleTap = {
-                                    scale = if (scale > 1f) 1f else 2.5f
-                                    position = Offset.Zero
-                                },
-                            )
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    SubcomposeAsyncImage(
-                        model = url,
-                        contentDescription = "大图",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize().graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = position.x
-                            translationY = position.y
-                        },
-                        loading = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Color.White) } },
-                        error = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("图片加载失败") } },
-                    )
-                }
-                IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "关闭大图")
-                }
-            }
-        }
     }
 }
 

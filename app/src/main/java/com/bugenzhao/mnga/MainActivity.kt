@@ -276,7 +276,6 @@ private fun Reader(model: ReaderViewModel, appearance: AppearanceStore) {
                                                     hasMore = active && feed.hasMore,
                                                     loadingMore = feed.loadingMore,
                                                     appendError = feed.appendError,
-                                                    animatePreviews = false,
                                                 )
                                             }
                                         } else SignInPrompt(padding, model::showLogin)

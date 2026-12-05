@@ -94,7 +94,6 @@ fun OolongHot(
     hasMore: Boolean = false,
     loadingMore: Boolean = false,
     appendError: String? = null,
-    animatePreviews: Boolean = true,
 ) {
     LoadMoreWhenVisible(scroll, items, hasMore && !loading && !loadingMore && error == null && appendError == null, onLoadMore)
     FeedSurface(
@@ -112,7 +111,6 @@ fun OolongHot(
             }
         },
         showForum = true,
-        animatePreviews = animatePreviews,
         onTopic = onTopic,
         onTag = onTag,
         onVisibleTopics = onVisibleTopics,
@@ -217,7 +215,6 @@ private fun FeedSurface(
     header: @Composable () -> Unit,
     footer: @Composable () -> Unit,
     showForum: Boolean,
-    animatePreviews: Boolean = true,
     onTopic: (TopicItem) -> Unit,
     onTag: (String) -> Unit,
     onVisibleTopics: ((List<TopicItem>) -> Unit)?,
@@ -240,7 +237,6 @@ private fun FeedSurface(
                 FeedCard(
                     topic = topic,
                     showForum = showForum,
-                    animatePreviews = animatePreviews,
                     onClick = { onTopic(topic) },
                     onTag = onTag,
                     onAuthor = onAuthor?.let { open -> topic.authorId.takeIf(String::isNotBlank)?.let { id -> { open(id) } } },
@@ -258,7 +254,7 @@ private fun FeedSurface(
 
 @Composable
 private fun FeedCard(
-    topic: TopicItem, showForum: Boolean, animatePreviews: Boolean, onClick: () -> Unit,
+    topic: TopicItem, showForum: Boolean, onClick: () -> Unit,
     onTag: (String) -> Unit, onAuthor: (() -> Unit)?,
 ) {
     Card(
@@ -277,7 +273,7 @@ private fun FeedCard(
         content = {
             Column {
                 ThreadContent(title = topic.title, abstractText = topic.summary)
-                ThreadPhotos(topic.previewImages, animatePreviews)
+                ThreadPhotos(topic.previewImages)
             }
         },
         action = {
@@ -405,9 +401,9 @@ private fun ThreadBadges(board: String?, tags: List<String>, onTag: (String) -> 
 }
 
 @Composable
-private fun ThreadPhotos(images: List<String>, animatePreviews: Boolean) {
+private fun ThreadPhotos(images: List<String>) {
     val photos = remember(images) { images.filter(String::isNotBlank).distinct() }
-    val animate = animatePreviews && !LocalReduceMotion.current
+    val animate = !LocalReduceMotion.current
     // Keep decoded image dimensions out of list measurements. The outer size settles when
     // the detail lookup fills in the URLs, and Coil fades just the image within its reserved tile.
     val resize = if (animate) Modifier.animateContentSize(Motion.settle()) else Modifier

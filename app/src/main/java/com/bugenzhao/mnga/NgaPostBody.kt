@@ -311,22 +311,27 @@ private val NumericEntityPair = Regex(
     RegexOption.IGNORE_CASE,
 )
 
-private val EscapedEmojiEntity = Regex("""&amp;#(x[0-9a-f]{1,6}|[0-9]{1,7});""", RegexOption.IGNORE_CASE)
+private val EscapedUnicodeEntity = Regex("""&amp;#(x[0-9a-f]{1,6}|[0-9]{1,7});""", RegexOption.IGNORE_CASE)
 
-private fun String.entityValue(): Int = if (startsWith("x", ignoreCase = true)) drop(1).toInt(16) else toInt()
+private fun String.entityValueOrNull(): Int? =
+    if (startsWith("x", ignoreCase = true)) drop(1).toIntOrNull(16) else toIntOrNull()
 
-// NGA serves both UTF-16 entity pairs and double-escaped numeric emoji references.
+// NGA serves both UTF-16 entity pairs and double-escaped numeric references for non-GBK characters
+// (emoji, geometric symbols like ▶, arrows, rare CJK, etc.). Decode valid non-ASCII scalar values
+// while leaving ASCII/control/lone-surrogate entities untouched so HTML/BBCode delimiters stay safe.
 internal fun String.decodeNgaEmojiEntities(): String {
     if ('&' !in this) return this
     return replace(NumericEntityPair) { match ->
-        val high = match.groupValues[1].entityValue()
-        val low = match.groupValues[2].entityValue()
+        val high = match.groupValues[1].entityValueOrNull() ?: return@replace match.value
+        val low = match.groupValues[2].entityValueOrNull() ?: return@replace match.value
         String(charArrayOf(high.toChar(), low.toChar()))
-    }.replace(EscapedEmojiEntity) { match ->
-        val code = match.groupValues[1].entityValue()
-        if (code in 0x1F000..0x1FAFF || code in 0x2600..0x27BF ||
-            code in 0xFE0E..0xFE0F || code == 0x200D || code == 0x20E3
-        ) String(Character.toChars(code)) else match.value
+    }.replace(EscapedUnicodeEntity) { match ->
+        val code = match.groupValues[1].entityValueOrNull() ?: return@replace match.value
+        if (code in 0xA0..Character.MAX_CODE_POINT && code !in 0xD800..0xDFFF) {
+            String(Character.toChars(code))
+        } else {
+            match.value
+        }
     }
 }
 

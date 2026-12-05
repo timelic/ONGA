@@ -167,14 +167,13 @@ internal fun PhotoViewerOverlay(viewer: PhotoViewer, opening: PhotoOpening, orig
                 onShare = { sharePhoto(context, current.url) }, onSave = {
                     if (Build.VERSION.SDK_INT >= 29 || ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) savePhotoToGallery(context, current.url)
                     else { pendingUrl = current.url; permission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) }
-                }, onCopy = { copyPhotoLink(context, current.url) })
+                })
         }
     }
 }
 
 @Composable
-private fun PhotoChrome(item: PhotoItem, index: Int, total: Int, floors: PhotoFloors?, modifier: Modifier, onFloor: () -> Unit, onShare: () -> Unit, onSave: () -> Unit, onCopy: () -> Unit) {
-    val anchor = rememberOolongMenuAnchor()
+private fun PhotoChrome(item: PhotoItem, index: Int, total: Int, floors: PhotoFloors?, modifier: Modifier, onFloor: () -> Unit, onShare: () -> Unit, onSave: () -> Unit) {
     Box(modifier.fillMaxSize()) {
         if (total > 1) MediaGlassPill(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp)) { Text("${index + 1} / $total", Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = Color.White, fontSize = 13.sp) }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .6f)))).navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 40.dp, bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -189,7 +188,6 @@ private fun PhotoChrome(item: PhotoItem, index: Int, total: Int, floors: PhotoFl
             MediaGlassActions {
                 IconButton(onClick = onShare) { Icon(Icons.Default.Share, "分享", tint = Color.White) }
                 IconButton(onClick = onSave) { Icon(Icons.Default.Download, "保存相册", tint = Color.White) }
-                IconButton(onClick = { anchor.show("更多", listOf(OolongMenuItem("复制链接", onClick = onCopy))) }, modifier = Modifier.oolongMenuAnchor(anchor)) { Icon(Icons.Default.MoreHoriz, "更多", tint = Color.White) }
             }
         }
     }

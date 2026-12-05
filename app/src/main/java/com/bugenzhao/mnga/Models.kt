@@ -19,6 +19,7 @@ data class TopicItem(
     val tags: List<String> = emptyList(),
     val previewImages: List<String> = emptyList(),
     val anonymousAuthor: Boolean = false,
+    internal val forumKey: String = "",
 )
 
 internal enum class HotChannel(val label: String, val category: Int) {
@@ -52,8 +53,39 @@ data class NgaProfile(
     val postCount: Int = 0,
 )
 
-data class NgaConversation(val id: String, val title: String, val summary: String, val unread: Boolean = false)
-data class NgaMessage(val id: String, val author: String, val text: String, val publishedAt: Long = 0)
+data class NgaConversation(
+    val id: String,
+    val title: String,
+    val summary: String,
+    val unread: Boolean = false,
+    val publishedAt: Long = 0,
+    val system: Boolean = false,
+)
+
+data class NgaMessage(
+    val id: String,
+    val author: String,
+    val text: String,
+    val publishedAt: Long = 0,
+    val subject: String = "",
+)
+
+internal data class MessagePage<T>(val items: List<T>, val hasMore: Boolean)
+
+internal data class MessageDraft(
+    val conversationId: String? = null,
+    val recipients: String = "",
+    val subject: String = "",
+    val body: String = "",
+    val sending: Boolean = false,
+    val error: String? = null,
+) {
+    internal val recipientNames: List<String>
+        get() = recipients.split(',', '，').map(String::trim).filter(String::isNotEmpty).distinct()
+
+    internal val canSend: Boolean
+        get() = (conversationId != null || recipientNames.isNotEmpty()) && subject.isNotBlank() && body.isNotBlank()
+}
 
 enum class PostVote(internal val value: Int) { None(0), Like(1), Dislike(-1) }
 

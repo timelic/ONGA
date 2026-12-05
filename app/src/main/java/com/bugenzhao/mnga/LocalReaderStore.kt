@@ -103,6 +103,7 @@ private fun JSONObject.historyTopic(): TopicItem? {
         accessCode = optString("access"),
         favored = optBoolean("favored"),
         forumName = optString("forum"),
+        forumKey = optString("forumKey"),
         authorAvatar = optString("avatar"),
         publishedAt = optLong("at"),
         authorId = optString("authorId"),
@@ -113,7 +114,7 @@ private fun JSONObject.historyTopic(): TopicItem? {
 
 private fun TopicItem.historyJson(): JSONObject = JSONObject()
     .put("id", id).put("title", title).put("author", author).put("replies", replies)
-    .put("access", accessCode).put("favored", favored).put("forum", forumName).put("avatar", authorAvatar)
+    .put("access", accessCode).put("favored", favored).put("forum", forumName).put("forumKey", forumKey).put("avatar", authorAvatar)
     .put("at", publishedAt).put("authorId", authorId).put("anonymous", anonymousAuthor).put("tags", JSONArray(tags))
 
 private fun ContentBlock.webCacheJson(): JSONObject = when (this) {

@@ -111,8 +111,10 @@ fun OolongSearch(
     topicsError: String?,
     onForum: (ForumItem) -> Unit,
     onTopic: (TopicItem) -> Unit,
+    onTag: (String) -> Unit,
     onBack: () -> Unit,
     forumScope: ForumItem? = null,
+    initialQuery: String = "",
     onVisibleTopics: ((List<TopicItem>) -> Unit)? = null,
     onAuthor: ((String) -> Unit)? = null,
 ) {
@@ -128,7 +130,7 @@ fun OolongSearch(
         history = entries
         preferences.edit().putString(historyKey, JSONArray(entries).toString()).apply()
     }
-    var submitted by rememberSaveable { mutableStateOf("") }
+    var submitted by rememberSaveable { mutableStateOf(initialQuery) }
     val focus = LocalFocusManager.current
     val pager = rememberPagerState(initialPage = 0) { if (forumScope == null) 2 else 1 }
     val scope = rememberCoroutineScope()
@@ -182,7 +184,7 @@ fun OolongSearch(
                                     if (topics.isEmpty()) {
                                         SearchState(topicsLoading, topicsError, "没有相关主题") { submit(submitted) }
                                     } else {
-                                        OolongHot(topics, topicsLoading, topicsError, onTopic, { submit(submitted) },
+                                        OolongHot(topics, topicsLoading, topicsError, onTopic, onTag, { submit(submitted) },
                                             scroll, PaddingValues(0.dp), onVisibleTopics, onAuthor)
                                     }
                                 } else {

@@ -2,6 +2,7 @@ package com.bugenzhao.mnga.ui.settings
 
 import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,7 +15,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,54 +22,44 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.GenericShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Slider
-import androidx.compose.material.Surface
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntRect
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupPositionProvider
-import androidx.compose.ui.window.PopupProperties
+import com.bugenzhao.mnga.ui.chrome.OolongMenuItem
+import com.bugenzhao.mnga.ui.chrome.oolongMenuAnchor
 import com.bugenzhao.mnga.ui.chrome.oolongPageScroll
+import com.bugenzhao.mnga.ui.chrome.rememberOolongMenuAnchor
 import oolong.core.designsystem.theme.Corners
 import oolong.core.designsystem.theme.LocalReduceMotion
 import oolong.core.designsystem.theme.Motion
@@ -343,9 +333,14 @@ internal fun <T> ChoiceRow(
     choiceColor: ((T) -> Color)? = null,
     onSelect: (T) -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    val menu = rememberOolongMenuAnchor()
     val colors = LocalOolongColors.current
     val label = choices.first { it.first == selected }.second
+    val rotate by animateFloatAsState(
+        if (menu.open) 180f else 0f,
+        if (LocalReduceMotion.current) snap() else Motion.snap(),
+        label = "settings menu arrow",
+    )
     BoxWithConstraints {
         val trailingWidth = maxWidth * 0.48f
         PrefsRow(
@@ -354,45 +349,28 @@ internal fun <T> ChoiceRow(
                 interactionSource = null,
                 indication = PressFeedback.overlay(Corners.md),
                 role = Role.Button,
-            ) { expanded = true },
+            ) {
+                menu.show(title, choices.map { (value, choiceLabel) ->
+                    OolongMenuItem(
+                        label = choiceLabel,
+                        leading = choiceColor?.let { swatch -> { ChoiceSwatch(swatch(value)) } },
+                        selected = value == selected,
+                        onClick = { if (value != selected) onSelect(value) },
+                    )
+                })
+            },
         ) {
-            // Oolong anchors the menu to the selected value and arrow at the end of the row.
-            Box(Modifier.widthIn(max = trailingWidth)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (choiceColor != null) {
-                        ChoiceSwatch(choiceColor(selected))
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(label, Modifier.weight(1f, fill = false), fontSize = 14.sp, color = colors.textSecondary)
-                    Spacer(Modifier.width(4.dp))
-                    OolongSettingIcon(SettingIcon.Expand, Modifier.size(18.dp), colors.textSecondary)
+            Row(
+                modifier = Modifier.widthIn(max = trailingWidth).oolongMenuAnchor(menu),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (choiceColor != null) {
+                    ChoiceSwatch(choiceColor(selected))
+                    Spacer(Modifier.width(8.dp))
                 }
-                if (expanded) {
-                    SettingsMenu(onDismiss = { expanded = false }) {
-                        choices.forEach { (value, choiceLabel) ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth()
-                                    .clickable { expanded = false; onSelect(value) }
-                                    .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (choiceColor != null) {
-                                    ChoiceSwatch(choiceColor(value))
-                                    Spacer(Modifier.width(12.dp))
-                                }
-                                Text(
-                                    choiceLabel,
-                                    Modifier.weight(1f),
-                                    color = if (value == selected) colors.emphasis else colors.text,
-                                )
-                                if (value == selected) {
-                                    Spacer(Modifier.width(10.dp))
-                                    OolongSettingIcon(SettingIcon.Check, Modifier.size(18.dp), colors.emphasis)
-                                }
-                            }
-                        }
-                    }
-                }
+                Text(label, Modifier.weight(1f, fill = false), fontSize = 14.sp, color = colors.textSecondary)
+                Spacer(Modifier.width(4.dp))
+                OolongSettingIcon(SettingIcon.Expand, Modifier.size(18.dp).rotate(rotate), colors.textSecondary)
             }
         }
     }
@@ -402,62 +380,6 @@ internal fun <T> ChoiceRow(
 private fun ChoiceSwatch(color: Color) {
     Box(Modifier.size(16.dp).background(color, CircleShape)
         .border(1.dp, LocalOolongColors.current.divider, CircleShape))
-}
-
-@Composable
-private fun SettingsMenu(onDismiss: () -> Unit, content: @Composable () -> Unit) {
-    val configuration = LocalConfiguration.current
-    val insets = WindowInsets.safeDrawing
-    val density = LocalDensity.current
-    val margin = with(density) { 8.dp.roundToPx() }
-    val topInset = insets.getTop(density)
-    val bottomInset = insets.getBottom(density)
-    val insetHeight = with(density) { (topInset + bottomInset).toDp() }
-    val maxHeight = (configuration.screenHeightDp.dp - insetHeight - 16.dp).coerceAtLeast(48.dp)
-    val menuWidth = (configuration.screenWidthDp.dp - 16.dp).coerceIn(48.dp, 240.dp)
-    val position = remember(margin, topInset, bottomInset) {
-        SettingMenuPosition(margin, topInset, bottomInset)
-    }
-    Popup(
-        popupPositionProvider = position,
-        onDismissRequest = onDismiss,
-        properties = PopupProperties(focusable = true),
-    ) {
-        Surface(
-            color = LocalOolongColors.current.card,
-            elevation = 8.dp,
-            shape = Corners.lg,
-            modifier = Modifier.width(menuWidth).heightIn(max = maxHeight),
-        ) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 5.dp)) {
-                content()
-            }
-        }
-    }
-}
-
-private data class SettingMenuPosition(
-    val margin: Int,
-    val topInset: Int,
-    val bottomInset: Int,
-) : PopupPositionProvider {
-    override fun calculatePosition(
-        anchorBounds: IntRect,
-        windowSize: IntSize,
-        layoutDirection: LayoutDirection,
-        popupContentSize: IntSize,
-    ): IntOffset {
-        val width = popupContentSize.width
-        val height = popupContentSize.height
-        val horizontal = if (layoutDirection == LayoutDirection.Ltr) anchorBounds.right - width else anchorBounds.left
-        val top = topInset + margin
-        val bottom = windowSize.height - bottomInset - margin
-        val vertical = if (anchorBounds.top + height <= bottom) anchorBounds.top else anchorBounds.bottom - height
-        return IntOffset(
-            horizontal.coerceIn(margin, (windowSize.width - width - margin).coerceAtLeast(margin)),
-            vertical.coerceIn(top, (bottom - height).coerceAtLeast(top)),
-        )
-    }
 }
 
 /** Settings row geometry from Oolong PrefsListItem. */

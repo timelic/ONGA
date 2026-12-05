@@ -25,6 +25,14 @@ internal class NgaAppApi {
         return request("/app_api.php?__lib=post&__act=list", form, session)
     }
 
+    fun messageList(session: NgaSession, page: Int): JSONObject =
+        request("/app_api.php?__lib=message&__act=list", mapOf("page" to page.toString()), session)
+
+    fun messageDetail(session: NgaSession, id: String, page: Int): JSONObject {
+        require(id.matches(PositiveId))
+        return request("/app_api.php?__lib=message&__act=detail", mapOf("did" to id, "page" to page.toString()), session)
+    }
+
     fun groups(): List<ForumGroup> {
         val envelope = request("/app_api.php?__lib=home&__act=category")
         val categories = envelope.optJSONArray("result") ?: invalidResponse()
@@ -310,6 +318,7 @@ private fun JSONObject.toTopic(
         favored = optInt("favored") != 0 || optBoolean("favored"),
         forumName = parent.htmlText().ifBlank { string("forumname").htmlText() }
             .ifBlank { board }.ifBlank { boardName(string("fid")).htmlText() },
+        forumKey = ngaForumKey(string("fid"), string("stid")),
         publishedAt = optLong("postdate"),
         authorAvatar = if (anonymous) "" else sequenceOf(
             string("authoravatar"), string("author_avatar"), string("avatar"), rawAuthor?.string("avatar").orEmpty(),
@@ -415,6 +424,8 @@ internal fun JSONObject.toAppThreadPage(
         anonymousAuthor = anonymous,
         authorAvatar = if (anonymous) "" else root?.avatar ?: source.authorAvatar,
         forumName = string("forum_name").htmlText().ifBlank { source.forumName },
+        forumKey = ngaForumKey(string("fid").ifBlank { string("forum_id") }, string("stid"))
+            .ifBlank { source.forumKey },
         replies = if (ownerId == null && !anonymousOnly && rowCount > 0) rowCount - 1 else source.replies,
     )
     return ThreadPage(posts, totalPage, cached = false, topic = topic,

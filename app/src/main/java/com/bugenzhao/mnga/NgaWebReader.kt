@@ -181,6 +181,7 @@ private fun Element.toTopic(defaultForum: String = ""): TopicItem? {
         accessCode = access,
         destination = destination,
         forumName = parent.ifBlank { defaultForum },
+        forumKey = ngaForumKey(value("fid"), value("stid")),
         publishedAt = value("postdate").toLongOrNull() ?: 0,
         authorId = uid.takeIf { !anonymous && it.matches(PositiveWebId) }.orEmpty(),
         tags = tags,
@@ -214,8 +215,10 @@ private data class WebThread(
 private fun Element.toThread(source: TopicItem, requestedPage: Int, author: WebThreadAuthor?): ThreadPage {
     val data = child("__T") ?: webReaderError()
     if (data.value("tid") != source.id) webReaderError()
-    val forum = child("__F")?.let { it.value("name").ifBlank { it.textContent.trim() } }.orEmpty().decodeWebText()
-    val topic = data.toTopic(forum) ?: webReaderError()
+    val forum = child("__F")
+    val forumName = forum?.let { it.value("name").ifBlank { it.textContent.trim() } }.orEmpty().decodeWebText()
+    val parsed = data.toTopic(forumName) ?: webReaderError()
+    val topic = parsed.copy(forumKey = parsed.forumKey.ifBlank { forum?.toForum()?.key.orEmpty() })
     val rows = value("__ROWS").toIntOrNull()?.coerceAtLeast(0) ?: webReaderError()
     val pages = totalPages(rows, value("__R__ROWS_PAGE").toIntOrNull() ?: 20)
     val users = child("__U")?.elements().orEmpty().mapNotNull {
@@ -282,6 +285,7 @@ private fun WebThread.toThreadPage(source: TopicItem, wanted: Int, author: WebTh
         replies = if (author == null) topic.replies else source.replies,
         accessCode = source.accessCode.ifBlank { topic.accessCode },
         forumName = topic.forumName.ifBlank { source.forumName },
+        forumKey = topic.forumKey.ifBlank { source.forumKey },
         publishedAt = topic.publishedAt.takeIf { it > 0 } ?: source.publishedAt,
         authorAvatar = if (hiddenRoot) "" else lead?.avatar?.let(::safeAvatar) ?: source.authorAvatar,
         authorId = if (hiddenRoot) "" else leadId.takeIf(PositiveWebId::matches) ?: source.authorId,
@@ -326,7 +330,7 @@ private fun webAnonymousAlias(name: String): String? {
 }
 
 private fun String.toHtmlThread(source: TopicItem, requestedPage: Int): ThreadPage {
-    val document = Jsoup.parse(decodeNgaEmojiEntities())
+    val document = Jsoup.parse(decodeNgaEmojiEntities(), "https://bbs.nga.cn/read.php")
     document.outputSettings().prettyPrint(false)
     val script = document.select("script").joinToString("\n") { it.data() }
     val tid = script.assignment("__CURRENT_TID")
@@ -362,7 +366,12 @@ private fun String.toHtmlThread(source: TopicItem, requestedPage: Int): ThreadPa
     val subject = document.getElementById("currentTopicName")?.text().orEmpty().ifBlank {
         document.getElementById("postsubject0")?.text().orEmpty()
     }
-    val forumName = document.getElementById("currentForumName")?.text().orEmpty()
+    val forumLink = document.getElementById("currentForumName")
+    val forumName = forumLink?.text().orEmpty()
+    val forumKey = forumLink?.selectFirst("a[href]")?.absUrl("href").orEmpty()
+        .ifBlank { forumLink?.absUrl("href").orEmpty() }
+        .let { (ngaLink(it) as? NgaLink.Forum)?.key.orEmpty() }
+        .ifBlank { ngaForumKey(script.assignment("__CURRENT_FID").orEmpty(), script.assignment("__CURRENT_STID").orEmpty()) }
     val (title, tags) = subject.takeIf(String::isNotBlank)?.titleAndTags() ?: (source.title to source.tags)
     val root = posts.firstOrNull { it.floor == 0 }
     val name = (users[owner] ?: root?.let { users[it.uid] })?.name.orEmpty()
@@ -373,6 +382,7 @@ private fun String.toHtmlThread(source: TopicItem, requestedPage: Int): ThreadPa
         author = webDisplayName(name, anonymous, root = true),
         replies = replies,
         forumName = forumName,
+        forumKey = forumKey,
         publishedAt = root?.time ?: source.publishedAt,
         tags = tags,
         anonymousAuthor = anonymous,

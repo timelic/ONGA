@@ -6,7 +6,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
@@ -28,6 +27,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -58,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -205,29 +206,18 @@ private fun CategoryTabs(
     ) {
         itemsIndexed(groups, key = { _, group -> group.categoryKey() }) { index, group ->
             val active = index == selected
-            val press = remember { MutableInteractionSource() }
-            val background by animateColorAsState(
-                if (active) colors.accent.copy(alpha = 0.14f) else colors.chip,
-                Motion.snap(), label = "category capsule",
-            )
-            Text(
-                text = group.name,
-                modifier = Modifier.pressScale(press)
-                    .clip(Corners.full)
-                    .background(background)
-                    .semantics { contentDescription = "分类 ${group.name}" }
+            SectionChip(
+                title = group.name,
+                background = if (active) colors.accent.copy(alpha = 0.14f) else colors.chip,
+                textColor = if (active) colors.accent else colors.textSecondary,
+                modifier = Modifier.semantics { contentDescription = "分类 ${group.name}" }
                     .selectable(
                         selected = active,
-                        interactionSource = press,
-                        indication = PressFeedback.overlay(Corners.full),
+                        interactionSource = null,
+                        indication = null,
                         role = Role.Tab,
                         onClick = { onSelect(index) },
-                    )
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                color = if (active) colors.accent else colors.textSecondary,
-                fontSize = 13.sp,
-                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
+                    ),
             )
         }
     }
@@ -247,18 +237,22 @@ private fun ForumSectionHeader(title: String) {
     }
 }
 
+private val HomeChipHeight = 28.dp
+
 @Composable
-private fun SectionChip(title: String) {
-    val colors = MaterialTheme.colors
-    val background = if (colors.isLight) colors.primary else colors.primary.copy(alpha = 0.30f)
-    val textColor = if (colors.isLight) colors.onPrimary else colors.primary
-    Text(
-        title,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.Bold,
-        color = textColor,
-        modifier = Modifier.background(background, Corners.full).padding(horizontal = 16.dp, vertical = 4.dp),
-    )
+private fun SectionChip(
+    title: String,
+    background: Color = MaterialTheme.colors.run { if (isLight) primary else primary.copy(alpha = 0.30f) },
+    textColor: Color = MaterialTheme.colors.run { if (isLight) onPrimary else primary },
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier.defaultMinSize(minHeight = HomeChipHeight)
+            .background(background, Corners.full).padding(horizontal = 16.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(title, style = TextStyles.footnote, fontWeight = FontWeight.Bold, color = textColor, maxLines = 1)
+    }
 }
 
 @Composable
@@ -305,6 +299,7 @@ private fun QuickForums(
     onForum: (ForumItem) -> Unit,
 ) {
     val expandable = rows.size > 1
+    val chipHeight = maxOf(HomeChipHeight, with(LocalDensity.current) { TextStyles.footnote.lineHeight.toDp() } + 8.dp)
     val reduceMotion = LocalReduceMotion.current
     val angle by animateFloatAsState(
         if (open) 180f else 0f, if (reduceMotion) snap() else Motion.settle(), label = "recent forums arrow",
@@ -320,7 +315,7 @@ private fun QuickForums(
                 val press = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier.pressScale(press)
-                        .size(width = 36.dp, height = 28.dp)
+                        .size(width = 36.dp, height = chipHeight)
                         .clip(Corners.full)
                         .background(chipColor())
                         .semantics { contentDescription = if (open) "收起常用版面" else "展开常用版面" }
@@ -399,7 +394,7 @@ internal fun ForumIcon(url: String, size: Dp, shape: Shape = CircleShape) {
                 painterResource(R.drawable.nga_default_forum_icon),
                 contentDescription = null,
                 tint = LocalOolongColors.current.accent,
-                modifier = Modifier.fillMaxSize(0.90f),
+                modifier = Modifier.fillMaxSize(0.95f),
             )
         }
         if (url.isNotBlank()) {

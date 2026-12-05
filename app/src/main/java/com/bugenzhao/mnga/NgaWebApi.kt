@@ -24,6 +24,7 @@ internal class NgaWebApi {
         parameters: Map<String, String> = emptyMap(),
         session: NgaSession? = null,
         form: Map<String, String>? = null,
+        allowEmptyResult: Boolean = true,
     ): JSONObject {
         val (status, body) = fetch(path, mapOf("__output" to "8") + parameters, session, form)
         val json = try {
@@ -35,11 +36,11 @@ internal class NgaWebApi {
         val error = json.optJSONObject("error")
         if (error != null) {
             val message = error.optString("0").ifBlank { error.optString("message") }.ifBlank { error.optString("info") }
-            if (!isEmptyResult(message)) webFailure(message, status, session)
+            if (!allowEmptyResult || !isEmptyResult(message)) webFailure(message, status, session)
             if (!json.has("data")) json.put("data", JSONObject())
         } else if (json.has("code") && json.optInt("code", -1) != 0) {
             val message = json.optString("msg")
-            if (!isEmptyResult(message)) webFailure(message, status, session)
+            if (!allowEmptyResult || !isEmptyResult(message)) webFailure(message, status, session)
         }
         checkStatus(status, session)
         if (!json.has("data") && !json.has("result")) throw parseError("JSON Parse")

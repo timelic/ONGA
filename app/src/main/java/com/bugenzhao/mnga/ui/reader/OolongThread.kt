@@ -2,6 +2,7 @@ package com.bugenzhao.mnga.ui.reader
 
 import android.content.Intent
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -56,6 +58,7 @@ import kotlinx.coroutines.flow.first
 import oolong.core.designsystem.theme.LocalReduceMotion
 import oolong.core.designsystem.theme.Motion
 import oolong.core.designsystem.theme.TextStyles
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 // Adapted from HuanCheng65/Oolong (GPL-3.0), caaa39ef.
@@ -69,6 +72,41 @@ internal fun LazyListState.replyHeaderHideProgress(): Float {
     if (header == null) return if (firstVisibleItemIndex > ReplyHeaderIndex) 1f else 0f
     // Offset zero is where the header meets the bottom of the reserved top bar.
     return (-header.offset.toFloat() / header.size.coerceAtLeast(1)).coerceIn(0f, 1f)
+}
+
+private suspend fun LazyListState.scrollToOriginalFloor(index: Int, pixelsPerSecond: Float) {
+    val visible = layoutInfo.visibleItemsInfo
+    val first = visible.firstOrNull()?.index ?: firstVisibleItemIndex
+    val last = visible.lastOrNull()?.index ?: first
+    if (index in first..last) {
+        animateScrollToItem(index)
+        return
+    }
+
+    val direction = if (index < first) -1 else 1
+    // For very long jumps, begin the animation within a few floors of the destination.
+    val distance = if (direction < 0) first - index else index - last
+    if (distance > 8) scrollToItem(index - direction * 5)
+
+    scroll {
+        var previousFrame = withFrameNanos { it }
+        while (layoutInfo.visibleItemsInfo.none { it.index == index }) {
+            val frame = withFrameNanos { it }
+            val elapsedSeconds = (frame - previousFrame).coerceAtMost(32_000_000L) / 1_000_000_000f
+            previousFrame = frame
+            if (scrollBy(direction * pixelsPerSecond * elapsedSeconds) == 0f) break
+        }
+        val offset = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.offset
+        if (offset != null && offset != 0) {
+            val duration = (abs(offset) / pixelsPerSecond * 1_000).roundToInt().coerceIn(160, 850)
+            var scrolled = 0f
+            animate(0f, offset.toFloat(), animationSpec = tween(duration)) { value, _ ->
+                val delta = value - scrolled
+                scrollBy(delta)
+                scrolled = value
+            }
+        }
+    }
 }
 
 @Composable
@@ -144,6 +182,7 @@ internal fun OolongThread(
     )
     val reduceMotion = LocalReduceMotion.current
     val topBarHeightPx = with(LocalDensity.current) { TopBarRowHeight.toPx() }
+    val floorScrollSpeed = with(LocalDensity.current) { 1_200.dp.toPx() }
     val avatarStickOffset = { -(topBarHeightPx * topBarHideProgress()).roundToInt() }
     val capsuleTravel = with(LocalDensity.current) {
         (ReplyChromeBarHeight + padding.calculateBottomPadding()).toPx()
@@ -181,7 +220,7 @@ internal fun OolongThread(
         }
         try {
             snapshotFlow { scroll.layoutInfo.totalItemsCount }.first { it > index }
-            if (focus.smooth && !reduceMotion) scroll.animateScrollToItem(index)
+            if (focus.smooth && !reduceMotion) scroll.scrollToOriginalFloor(index, floorScrollSpeed)
             else scroll.scrollToItem(index)
         } finally {
             onFocused(focus)

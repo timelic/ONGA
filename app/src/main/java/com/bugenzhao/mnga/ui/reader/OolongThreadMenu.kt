@@ -29,6 +29,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,15 +97,20 @@ private fun RowScope.MenuTile(
     val background by animateColorAsState(if (checked) accent.copy(alpha = 0.16f) else rest, Motion.snap(), label = "tileBackground")
     val content by animateColorAsState(if (checked) accent else ink, Motion.snap(), label = "tileContent")
     val press = remember { MutableInteractionSource() }
+    val haptic = LocalHapticFeedback.current
+    val select = {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onClick()
+    }
     val action = if (role == Role.Switch) {
-        Modifier.toggleable(checked, press, PressFeedback.overlay(TileShape), enabled = enabled, role = role) { onClick() }
+        Modifier.toggleable(checked, press, PressFeedback.overlay(TileShape), enabled = enabled, role = role) { select() }
     } else {
         Modifier.clickable(
             interactionSource = press,
             indication = PressFeedback.overlay(TileShape),
             role = role,
             enabled = enabled,
-            onClick = onClick,
+            onClick = select,
         )
     }
     Column(

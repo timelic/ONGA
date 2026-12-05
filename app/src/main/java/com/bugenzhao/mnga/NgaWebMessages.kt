@@ -8,7 +8,7 @@ import org.json.JSONException
 import org.json.JSONObject
 
 // The repository serializes the local read-state updates and account changes.
-internal class NgaWebMessages(private val web: NgaWebApi, context: Context) {
+internal class NgaWebMessages(private val web: NgaWebApi, private val app: NgaAppApi, context: Context) {
     private val saved = context.getSharedPreferences("nga-notices-v1", Context.MODE_PRIVATE)
 
     fun notifications(session: NgaSession): List<NoticeItem> {
@@ -17,8 +17,9 @@ internal class NgaWebMessages(private val web: NgaWebApi, context: Context) {
             mapOf("__lib" to "noti", "__act" to "get_all"),
             session,
         ).messageData()
-        val fetched = (0..2).flatMap { slot ->
-            data.member("0").member(slot.toString()).objects().mapNotNull { it.toNotice() }
+        val groups = data.member("0") ?: data
+        val fetched = listOf("reply", "msg", "sys").flatMapIndexed { slot, label ->
+            (groups.member(label) ?: groups.member(slot.toString())).rows().mapNotNull { it.toNotice() }
         }
         val previous = savedNotices(session).associateBy(NoticeItem::id)
         val retained = (fetched.map { notice -> notice.copy(read = previous[notice.id]?.read == true) } + previous.values)
@@ -29,70 +30,86 @@ internal class NgaWebMessages(private val web: NgaWebApi, context: Context) {
         return retained
     }
 
-    fun markNoticeRead(session: NgaSession, id: String) {
+    fun markRead(session: NgaSession, noticeId: String? = null, conversationId: String? = null): List<NoticeItem> {
         val notices = savedNotices(session)
-        if (notices.any { it.id == id && !it.read }) {
-            writeNotices(session, notices.map { if (it.id == id) it.copy(read = true) else it })
+        val updated = notices.map { notice ->
+            val matches = when {
+                noticeId != null -> notice.id == noticeId
+                conversationId != null -> notice.conversationId == conversationId
+                else -> true
+            }
+            if (matches && !notice.read) notice.copy(read = true) else notice
         }
+        if (notices != updated) writeNotices(session, updated)
+        return updated
     }
 
-    fun conversations(session: NgaSession): List<NgaConversation> {
+    fun conversations(session: NgaSession, page: Int): MessagePage<NgaConversation> {
         val unread = savedNotices(session).filterNot(NoticeItem::read).mapNotNullTo(mutableSetOf(), NoticeItem::conversationId)
-        val conversations = linkedMapOf<String, NgaConversation>()
-        for (page in 1..MaxMessagePages) {
-            val data = messageRequest(session, "list", page)
-            val rows = data.member("0").objects()
-            for (row in rows) {
-                val id = row.string("mid").takeIf(RemoteId::matches) ?: continue
-                val summary = participants(row.string("all_user")).filterKeys { it != session.uid }.values
-                    .distinct().joinToString("、").ifBlank { row.string("from_username").displayName() }
-                conversations.putIfAbsent(id, NgaConversation(
-                    id = id,
-                    title = row.string("subject").displayText().ifBlank { summary.ifBlank { "私信" } },
-                    summary = summary,
-                    unread = id in unread,
-                ))
-            }
-            if (rows.isEmpty() || !data.member("nextPage").hasNextPage()) break
-        }
-        return conversations.values.toList()
-    }
-
-    fun conversation(session: NgaSession, id: String): List<NgaMessage> {
-        require(RemoteId.matches(id))
-        val messages = linkedMapOf<String, NgaMessage>()
-        val names = mutableMapOf<String, String>()
-        for (page in 1..MaxMessagePages) {
-            val data = messageRequest(session, "read", page, id)
-            val detail = data.member("0") as? JSONObject ?: invalidMessages()
-            names.putAll(participants(detail.string("allUsers")))
-            for (user in detail.opt("userInfo").objects()) {
-                val uid = user.string("uid").takeIf(RemoteId::matches) ?: continue
-                val name = user.string("username").displayName().takeIf(String::isNotBlank) ?: continue
-                names[uid] = name
-            }
-            val rows = detail.opt("allmsgs").objects()
-            for (row in rows) {
-                val messageId = row.string("id").takeIf(RemoteId::matches) ?: continue
-                val authorId = row.string("from")
-                messages.putIfAbsent(messageId, NgaMessage(
-                    id = messageId,
-                    author = names[authorId] ?: if (authorId == session.uid) "我" else "论坛用户",
-                    text = row.string("content").messageText().ifBlank { row.string("subject").displayText() },
-                    publishedAt = row.optLong("time"),
-                ))
-            }
-            if (rows.isEmpty() || !detail.opt("nextPage").hasNextPage()) break
-        }
-        return messages.values.sortedBy(NgaMessage::publishedAt)
-    }
-
-    private fun messageRequest(session: NgaSession, action: String, page: Int, id: String? = null): Any? {
-        val parameters = mutableMapOf(
-            "__lib" to "message", "__act" to "message", "act" to action, "page" to page.toString(),
+        return appOrWeb(
+            appRead = {
+                val data = app.messageList(session, page)
+                val result = data.opt("result").messageCollection()
+                val next = data.opt("nextPage")
+                MessagePage(result.mapNotNull { it.toConversation(session.uid, unread) },
+                    result.isNotEmpty() && (next == null || next.hasNextPage()))
+            },
+            webRead = {
+                val data = messageRequest(session, mapOf("act" to "list", "page" to page.toString())).messageData()
+                val raw = data.member("0")
+                val rows = if (raw == null && data.member("nextPage") == null) data.emptyWebRows() else raw.messageCollection()
+                MessagePage(rows.mapNotNull { it.toConversation(session.uid, unread) },
+                    rows.isNotEmpty() && data.member("nextPage").hasNextPage())
+            },
         )
-        if (id != null) parameters["mid"] = id
-        return web.request("/nuke.php", parameters, session).messageData()
+    }
+
+    fun conversation(session: NgaSession, id: String, page: Int): MessagePage<NgaMessage> {
+        require(RemoteId.matches(id))
+        return appOrWeb(
+            appRead = {
+                val data = app.messageDetail(session, id, page)
+                val rows = data.opt("result").messageCollection()
+                val users = data.opt("userInfo").messageUsers() + participants(data.string("allUsers"))
+                val next = data.opt("nextPage")
+                MessagePage(rows.mapNotNull { it.toMessage(session.uid, users) },
+                    rows.isNotEmpty() && (next == null || next.hasNextPage()))
+            },
+            webRead = {
+                val data = messageRequest(session, mapOf("act" to "read", "mid" to id, "page" to page.toString())).messageData()
+                val detail = data.member("0") as? JSONObject ?: invalidMessages()
+                val users = participants(detail.string("allUsers")) + detail.opt("userInfo").messageUsers()
+                val rows = detail.opt("allmsgs")?.messageCollection().orEmpty()
+                MessagePage(rows.mapNotNull { it.toMessage(session.uid, users) },
+                    rows.isNotEmpty() && detail.opt("nextPage").hasNextPage())
+            },
+        )
+    }
+
+    fun send(session: NgaSession, draft: MessageDraft) {
+        require(draft.canSend)
+        val fields = mapOf(
+            "subject" to encodeNgaSubmitText(draft.subject.trim()),
+            "content" to encodeNgaSubmitText(draft.body),
+        )
+        val target = if (draft.conversationId == null) {
+            mapOf("act" to "new", "to" to draft.recipientNames.joinToString(" "))
+        } else {
+            require(RemoteId.matches(draft.conversationId))
+            mapOf("act" to "reply", "mid" to draft.conversationId)
+        }
+        // A submission is attempted once. A connection failure can occur after NGA accepted it.
+        web.request("/nuke.php", MessageEndpoint + target, session, form = fields, allowEmptyResult = false)
+    }
+
+    private fun messageRequest(session: NgaSession, fields: Map<String, String>): JSONObject =
+        web.request("/nuke.php", MessageEndpoint + fields, session)
+
+    private inline fun <T> appOrWeb(appRead: () -> T, webRead: () -> T): T = try {
+        appRead()
+    } catch (failure: NgaError) {
+        if (failure.category == "Network Connection") throw failure
+        webRead()
     }
 
     private fun savedNotices(session: NgaSession): List<NoticeItem> {
@@ -113,17 +130,15 @@ internal class NgaWebMessages(private val web: NgaWebApi, context: Context) {
     }
 }
 
-private const val MaxMessagePages = 4
+private val MessageEndpoint = mapOf("__lib" to "message", "__act" to "message")
 private const val MaxSavedNotices = 300
 private val RemoteId = Regex("[1-9][0-9]*")
 
 private fun JSONObject.messageData(): Any? {
     if (!has("data")) invalidMessages()
-    return when (val value = opt("data")) {
-        is JSONObject, is JSONArray -> value
-        null, JSONObject.NULL -> null
-        else -> invalidMessages()
-    }
+    val value = opt("data")
+    if (value == null || value == JSONObject.NULL) return null
+    return if (value is JSONObject || value is JSONArray) value else invalidMessages()
 }
 
 private fun invalidMessages(): Nothing =
@@ -157,12 +172,74 @@ private fun participants(raw: String): Map<String, String> =
         id to name
     }.toMap()
 
-private fun JSONObject.toNotice(): NoticeItem? {
-    val type = optInt("0", -1)
-    val postedAt = optLong("9").takeIf { it > 0 } ?: return null
-    val name = string("2").displayName().ifBlank { "论坛用户" }
-    val target = string("6")
-    val postId = string("7").takeIf(RemoteId::matches) ?: "0"
+private fun Any?.rows(): List<Any> = when (this) {
+    is JSONArray -> (0 until length()).mapNotNull { opt(it).takeIf { row -> row is JSONArray || row is JSONObject } }
+    is JSONObject -> keys().asSequence().mapNotNull { opt(it).takeIf { row -> row is JSONArray || row is JSONObject } }.toList()
+    else -> emptyList()
+}
+
+private fun Any?.messageCollection(): List<JSONObject> = when (this) {
+    JSONObject.NULL -> emptyList()
+    is JSONArray -> objects().also { if (length() != it.size) invalidMessages() }
+    is JSONObject -> objects().also { if (length() != it.size) invalidMessages() }
+    else -> invalidMessages()
+}
+
+private fun Any?.emptyWebRows(): List<JSONObject> =
+    if (this == null || this == JSONObject.NULL || this is JSONObject && length() == 0 ||
+        this is JSONArray && length() == 0) emptyList() else invalidMessages()
+
+private fun Any?.messageUsers(): Map<String, String> = objects().mapNotNull {
+    val id = it.string("uid").takeIf { uid -> uid == "0" || RemoteId.matches(uid) } ?: return@mapNotNull null
+    val name = it.string("username").displayName().takeIf(String::isNotBlank) ?: return@mapNotNull null
+    id to name
+}.toMap()
+
+private fun JSONObject.toConversation(uid: String, unread: Set<String>): NgaConversation? {
+    val id = string("did").ifBlank { string("mid") }.takeIf(RemoteId::matches) ?: return null
+    val fromId = string("from_uid").ifBlank { string("from") }
+    val sender = string("last_from_username").ifBlank { string("from_username") }.displayName()
+    val participants = participants(string("all_user")).filterKeys { it != uid }.values
+    val system = fromId == "0" || fromId.isBlank() && sender.isBlank() && participants.isEmpty()
+    val subject = string("subject").displayText()
+    return NgaConversation(
+        id = id,
+        title = if (system) "系统消息" else sender.ifBlank { participants.joinToString("、").ifBlank { subject.ifBlank { "私信" } } },
+        summary = subject,
+        unread = id in unread,
+        publishedAt = optLong("last_modify").takeIf { it > 0 } ?: optLong("addTime", optLong("time")),
+        system = system,
+    )
+}
+
+private fun JSONObject.toMessage(uid: String, names: Map<String, String>): NgaMessage? {
+    val id = string("id").takeIf(RemoteId::matches) ?: return null
+    val user = optJSONObject("user")
+    val from = string("from").ifBlank { user?.string("uid").orEmpty() }
+    val author = user?.string("username").orEmpty().displayName().ifBlank { names[from].orEmpty() }
+    return NgaMessage(
+        id = id,
+        author = author.ifBlank {
+            when (from) {
+                uid -> "我"
+                "0" -> "系统"
+                else -> "论坛用户"
+            }
+        },
+        text = string("content").messageText(),
+        publishedAt = optLong("addTime", optLong("time")),
+        subject = string("subject").displayText(),
+    )
+}
+
+private fun Any.toNotice(): NoticeItem? {
+    fun field(index: Int, name: String): String =
+        (member(name) ?: member(index.toString()))?.takeUnless { it == JSONObject.NULL }?.toString().orEmpty()
+    val type = field(0, "type").toIntOrNull() ?: return null
+    val postedAt = field(9, "time").toLongOrNull()?.takeIf { it > 0 } ?: return null
+    val name = field(2, "from_uname").displayName().ifBlank { "论坛用户" }
+    val target = field(6, "about_id")
+    val postId = field(7, "about_id2").takeIf(RemoteId::matches) ?: "0"
     val (kind, title) = when (type) {
         1 -> NoticeKind.Interaction to "${name}回复了你的主题"
         2 -> NoticeKind.Interaction to "${name}回复了你"
@@ -178,9 +255,9 @@ private fun JSONObject.toNotice(): NoticeItem? {
     return NoticeItem(
         id = "$postedAt-$type-$target-$postId",
         title = title,
-        summary = string("5").displayText(),
+        summary = field(5, "text").messageText(),
         topicId = target.takeIf { kind == NoticeKind.Interaction && RemoteId.matches(it) },
-        page = optInt("10", 1).coerceAtLeast(1),
+        page = field(10, "about_id4").toIntOrNull()?.coerceAtLeast(1) ?: 1,
         postId = postId.takeIf { kind == NoticeKind.Interaction },
         publishedAt = postedAt,
         kind = kind,

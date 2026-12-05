@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -85,6 +84,7 @@ fun OolongHot(
     loading: Boolean,
     error: String?,
     onTopic: (TopicItem) -> Unit,
+    onTag: (String) -> Unit,
     onRetry: () -> Unit,
     scroll: LazyListState,
     padding: PaddingValues,
@@ -114,6 +114,7 @@ fun OolongHot(
         showForum = true,
         animatePreviews = animatePreviews,
         onTopic = onTopic,
+        onTag = onTag,
         onVisibleTopics = onVisibleTopics,
         onAuthor = onAuthor,
     )
@@ -128,6 +129,7 @@ fun OolongForum(
     hasMore: Boolean,
     signedIn: Boolean,
     onTopic: (TopicItem) -> Unit,
+    onTag: (String) -> Unit,
     onLoadMore: () -> Unit,
     onRefresh: () -> Unit,
     onSignIn: () -> Unit,
@@ -181,6 +183,7 @@ fun OolongForum(
         },
         showForum = false,
         onTopic = onTopic,
+        onTag = onTag,
         onVisibleTopics = onVisibleTopics,
         onAuthor = onAuthor,
     )
@@ -216,6 +219,7 @@ private fun FeedSurface(
     showForum: Boolean,
     animatePreviews: Boolean = true,
     onTopic: (TopicItem) -> Unit,
+    onTag: (String) -> Unit,
     onVisibleTopics: ((List<TopicItem>) -> Unit)?,
     onAuthor: ((String) -> Unit)?,
 ) {
@@ -238,6 +242,7 @@ private fun FeedSurface(
                     showForum = showForum,
                     animatePreviews = animatePreviews,
                     onClick = { onTopic(topic) },
+                    onTag = onTag,
                     onAuthor = onAuthor?.let { open -> topic.authorId.takeIf(String::isNotBlank)?.let { id -> { open(id) } } },
                 )
                 Divider(
@@ -253,7 +258,8 @@ private fun FeedSurface(
 
 @Composable
 private fun FeedCard(
-    topic: TopicItem, showForum: Boolean, animatePreviews: Boolean, onClick: () -> Unit, onAuthor: (() -> Unit)?,
+    topic: TopicItem, showForum: Boolean, animatePreviews: Boolean, onClick: () -> Unit,
+    onTag: (String) -> Unit, onAuthor: (() -> Unit)?,
 ) {
     Card(
         onClick = onClick,
@@ -276,7 +282,7 @@ private fun FeedCard(
         },
         action = {
             FeedCardActions(
-                forum = { ThreadBadges(topic.forumName.takeIf { showForum }, topic.tags) },
+                forum = { ThreadBadges(topic.forumName.takeIf { showForum }, topic.tags, onTag) },
             ) {
                 ActionBtn(
                     icon = {
@@ -385,30 +391,15 @@ private fun ThreadContent(title: String, abstractText: String) {
 }
 
 @Composable
-private fun ThreadBadges(board: String?, tags: List<String>) {
+private fun ThreadBadges(board: String?, tags: List<String>, onTag: (String) -> Unit) {
     val visible = remember(board, tags) {
         tags.map(String::trim).filter { it.isNotEmpty() && it != board }.distinct().take(4)
     }
     if (board.isNullOrBlank() && visible.isEmpty()) return
-    val colors = LocalOolongColors.current
     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         if (!board.isNullOrBlank()) item(key = "board") { ForumInfoChip(board) }
         items(visible, key = { "tag-$it" }) { tag ->
-            Box(
-                modifier = Modifier.heightIn(min = 28.dp).widthIn(max = 160.dp)
-                    .background(colors.accent.copy(alpha = 0.11f), Corners.full)
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    tag,
-                    color = colors.accent,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            ForumInfoChip(tag, onClick = { onTag(tag) })
         }
     }
 }
@@ -504,11 +495,15 @@ private fun ThreadPhoto(url: String, index: Int, modifier: Modifier, crossfade: 
 }
 
 @Composable
-private fun ForumInfoChip(name: String) {
+private fun ForumInfoChip(name: String, onClick: (() -> Unit)? = null) {
+    val action = if (onClick == null) Modifier else Modifier.clickable(
+        interactionSource = null, indication = PressFeedback.overlay(Corners.full),
+        role = Role.Button, onClickLabel = "搜索标签", onClick = onClick,
+    )
     Row(
         Modifier.heightIn(min = 28.dp)
             .background(chipColor(), Corners.full)
-            .padding(horizontal = 10.dp),
+            .then(action).padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {

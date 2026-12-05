@@ -4,6 +4,7 @@ package com.bugenzhao.mnga.ui.chrome
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -53,8 +54,11 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -103,6 +107,7 @@ fun OolongScaffold(
     topBarContent: (@Composable (compactFraction: Float) -> Unit)? = null,
     holdTopBarGlass: Boolean = false,
     topBarHideProgress: (() -> Float)? = null,
+    onTitleClick: (() -> Unit)? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val state = rememberHazeState()
@@ -196,6 +201,7 @@ fun OolongScaffold(
                                             scrolledTitle = scrolledTitle,
                                             titleRoll = titleRoll,
                                             onBack = onBack,
+                                            onTitleClick = onTitleClick,
                                             actions = actions,
                                         )
                                     }
@@ -232,6 +238,7 @@ private fun OolongTitleRow(
     scrolledTitle: String,
     titleRoll: () -> Float,
     onBack: (() -> Unit)?,
+    onTitleClick: (() -> Unit)?,
     actions: @Composable RowScope.() -> Unit,
 ) {
     val capsule = SmoothCornerShape.Capsule
@@ -256,7 +263,7 @@ private fun OolongTitleRow(
             val titleStart = (nav?.width ?: 0) + (if (nav != null) 8.dp else 4.dp).roundToPx()
             val titleRoom = (width - titleStart - 8.dp.roundToPx() - acts.width).coerceAtLeast(0)
             val text = subcompose(TopBarSlot.Title) {
-                OolongTopBarTitle(title, titleIcon, showTitleIcon, scrolledTitle, titleRoll)
+                OolongTopBarTitle(title, titleIcon, showTitleIcon, scrolledTitle, titleRoll, onTitleClick)
             }.first().measure(loose.copy(maxWidth = titleRoom))
             layout(width, height) {
                 nav?.placeRelative(0, (height - nav.height) / 2)
@@ -278,21 +285,34 @@ private fun OolongTopBarTitle(
     showTitleIcon: Boolean,
     scrolledTitle: String,
     progress: () -> Float,
+    onTitleClick: (() -> Unit)?,
 ) {
     if (scrolledTitle.isBlank()) {
+        val action = if (onTitleClick != null) Modifier.clickable(role = Role.Button, onClick = onTitleClick) else Modifier
         ForumTitle(
             title, titleIcon, showTitleIcon, reader = false,
-            modifier = Modifier.semantics(mergeDescendants = true) { heading() },
+            modifier = action.semantics(mergeDescendants = true) { heading() },
         )
         return
     }
 
     val threadHeading by remember(progress) { derivedStateOf { progress() >= 0.5f } }
     val heading = if (threadHeading) scrolledTitle else title
+    val openForum = onTitleClick?.takeUnless { threadHeading }
+    val action = if (openForum != null) Modifier.clickable(
+        interactionSource = null, indication = null, role = Role.Button, onClick = openForum,
+    ) else Modifier
     val accessible = Modifier.clearAndSetSemantics {
         heading()
         text = AnnotatedString(heading)
-    }
+        if (openForum != null) {
+            role = Role.Button
+            onClick("打开版面") {
+                openForum()
+                true
+            }
+        }
+    }.then(action)
     if (LocalReduceMotion.current) {
         ForumTitle(
             heading,

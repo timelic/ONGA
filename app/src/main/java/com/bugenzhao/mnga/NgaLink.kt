@@ -19,6 +19,12 @@ private val PositiveLinkId = Regex("[1-9][0-9]*")
 private val BoardLinkId = Regex("-?[1-9][0-9]*")
 private val PostAnchor = Regex("""pid([0-9]+)(?:Anchor)?""", RegexOption.IGNORE_CASE)
 
+internal fun ngaForumKey(fid: String, stid: String = ""): String = when {
+    stid.matches(PositiveLinkId) -> "s:$stid"
+    fid.matches(BoardLinkId) -> "f:$fid"
+    else -> ""
+}
+
 internal fun String?.isNgaLink(): Boolean {
     if (this == null) return false
     val url = runCatching { URI(this) }.getOrNull() ?: return false
@@ -47,15 +53,8 @@ internal fun ngaLink(raw: String): NgaLink? {
                 query("fav").takeIf { it.isNotEmpty() && it.all { char -> char in "0123456789abcdefABCDEF" } }.orEmpty(),
             )
         }
-        "/thread.php" -> {
-            val stid = query("stid").takeIf(PositiveLinkId::matches)
-            val fid = query("fid").takeIf(BoardLinkId::matches)
-            when {
-                stid != null -> NgaLink.Forum("s:$stid")
-                fid != null -> NgaLink.Forum("f:$fid")
-                else -> null
-            }
-        }
+        "/thread.php" -> ngaForumKey(query("fid"), query("stid"))
+            .takeIf(String::isNotBlank)?.let(NgaLink::Forum)
         "/nuke.php", "/ucp.php" -> query("uid").takeIf(PositiveLinkId::matches)?.let(NgaLink::User)
         else -> null
     }

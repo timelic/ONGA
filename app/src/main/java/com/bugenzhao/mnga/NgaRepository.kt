@@ -36,7 +36,7 @@ internal class NgaRepository(context: Context) {
     private val web = NgaWebApi()
     private val webReader = NgaWebReader(web)
     private val webActions = NgaWebActions(web)
-    private val messages = NgaWebMessages(web, context)
+    private val messages = NgaWebMessages(web, appApi, context)
     private val retiredReaderCache = File(context.noBackupFilesDir, "reader-core-v1")
     private val postVotes = context.getSharedPreferences("reader-post-votes", Context.MODE_PRIVATE)
     private val readerStore = LocalReaderStore(File(context.noBackupFilesDir, "reader-local-v1"))
@@ -142,13 +142,16 @@ internal class NgaRepository(context: Context) {
 
     suspend fun notifications(): List<NoticeItem> = serialized { messages.notifications(requireSession()) }
 
-    suspend fun markNoticeRead(id: String): Unit = serialized {
-        if (id.isNotBlank()) messages.markNoticeRead(requireSession(), id)
-    }
+    suspend fun markMessagesRead(noticeId: String?, conversationId: String?): List<NoticeItem> =
+        serialized { messages.markRead(requireSession(), noticeId, conversationId) }
 
-    suspend fun conversations(): List<NgaConversation> = serialized { messages.conversations(requireSession()) }
+    suspend fun conversations(page: Int): MessagePage<NgaConversation> =
+        serialized { messages.conversations(requireSession(), page) }
 
-    suspend fun conversation(id: String): List<NgaMessage> = serialized { messages.conversation(requireSession(), id) }
+    suspend fun conversation(id: String, page: Int): MessagePage<NgaMessage> =
+        serialized { messages.conversation(requireSession(), id, page) }
+
+    suspend fun sendMessage(draft: MessageDraft) = serialized { messages.send(requireSession(), draft) }
 
     suspend fun currentProfile(): NgaProfile? = serialized {
         currentUid.takeIf(::validRemoteId)?.let { requestProfile(it) }

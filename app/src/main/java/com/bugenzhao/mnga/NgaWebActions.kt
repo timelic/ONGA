@@ -60,7 +60,7 @@ internal class NgaWebActions(private val web: NgaWebApi) {
         val body = replyBody(postId, context.childText("content"), content)
 
         // After submission, a connection or parsing error cannot establish whether NGA posted the reply.
-        val submit = editor + mapOf("step" to "2", "post_content" to encodeReply(body))
+        val submit = editor + mapOf("step" to "2", "post_content" to encodeNgaSubmitText(body))
         val response = try {
             web.requestXml("/post.php", submit, session)
         } catch (failure: NgaError) {
@@ -128,7 +128,7 @@ internal fun replyBody(postId: String, editorContent: String, draft: String): St
     return header.trimEnd() + "\n\n" + draft
 }
 
-private fun encodeReply(content: String): String = buildString(content.length) {
+internal fun encodeNgaSubmitText(content: String): String = buildString(content.length) {
     for (unit in content) {
         // Legacy NGA interprets numeric entities as UTF-16 code units.
         val escaped = unit.isSurrogate() || unit == '\u200D' || unit in '\uFE00'..'\uFE0F' || unit in '\u2600'..'\u27BF'

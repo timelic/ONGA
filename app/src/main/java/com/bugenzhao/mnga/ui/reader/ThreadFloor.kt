@@ -149,7 +149,7 @@ internal fun FirstPostContent(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (time > 0L) {
+            if (post == null && time > 0L) {
                 Spacer(Modifier.width(8.dp))
                 PostTime(time)
             }
@@ -166,8 +166,12 @@ internal fun FirstPostContent(
             )
             Row(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
-                horizontalArrangement = Arrangement.End,
-            ) { votes() }
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (time > 0L) PostTime(time)
+                Spacer(Modifier.weight(1f))
+                votes()
+            }
         }
     }
 }

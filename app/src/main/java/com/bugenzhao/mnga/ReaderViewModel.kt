@@ -62,12 +62,13 @@ internal data class ThreadView(
     val error: String? = null,
     val refreshingReplies: Boolean = false,
     val replyQueries: Map<ReplyQuery, LoadedReplies> = emptyMap(),
+    val returnPerson: PersonView? = null,
 ) {
     val hasMore: Boolean
         get() = loadedPage > 0 && if (reversed) loadedPage > 1 else loadedPage < pages
 }
 
-internal enum class ExtraPage { Settings, Appearance, Reading, Favorites, History, Search }
+internal enum class ExtraPage { Settings, Appearance, Reading, Favorites, History, Search, MyTopics, MyReplies, About }
 
 internal data class HotFeedView(
     val items: List<TopicItem> = emptyList(),
@@ -99,6 +100,10 @@ internal data class SearchView(
 
 internal data class PersonView(
     val id: String, val profile: NgaProfile? = null, val loading: Boolean = true, val error: String? = null,
+    val selectedTab: Int = 0,
+    val following: Boolean = false,
+    val topics: Rows<TopicItem> = Rows(), val topicsPage: Int = 0, val topicsHasMore: Boolean = true,
+    val replies: Rows<UserReplyItem> = Rows(), val repliesPage: Int = 0, val repliesHasMore: Boolean = true,
 )
 internal enum class NoticeGroup(val label: String, val kind: NoticeKind?) {
     Interaction("互动通知", NoticeKind.Interaction),
@@ -148,6 +153,12 @@ internal data class ReaderState(
     val recentForums: List<ForumItem> = emptyList(),
     val favorites: Rows<TopicItem> = Rows(),
     val history: Rows<TopicItem> = Rows(),
+    val myTopics: Rows<TopicItem> = Rows(),
+    val myTopicsPage: Int = 0,
+    val myTopicsHasMore: Boolean = true,
+    val myReplies: Rows<UserReplyItem> = Rows(),
+    val myRepliesPage: Int = 0,
+    val myRepliesHasMore: Boolean = true,
     val search: SearchView? = null,
     val busyAction: Boolean = false,
     val message: String? = null,
@@ -199,6 +210,8 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
     private var searchJob: Job? = null
     private var meJob: Job? = null
     private var personJob: Job? = null
+    private var personTopicsJob: Job? = null
+    private var personRepliesJob: Job? = null
     private var conversationsJob: Job? = null
     private var conversationJob: Job? = null
     private val avatarJobs = mutableMapOf<String, Job>()
@@ -319,8 +332,14 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
             (topic.forumName.isBlank() || topic.forumName == origin.name)) {
             topic.copy(forumName = origin.name, forumKey = origin.key)
         } else topic
-        val thread = ThreadView(source, ++nextThreadId)
-        update { it.copy(thread = thread, replying = false, replyTarget = null, replyDrafts = emptyMap(), replyError = null) }
+        val fromPerson = current.person
+        val thread = ThreadView(
+            source,
+            ++nextThreadId,
+            previous = if (fromPerson != null) current.thread else null,
+            returnPerson = fromPerson,
+        )
+        update { it.copy(thread = thread, person = null, replying = false, replyTarget = null, replyDrafts = emptyMap(), replyError = null) }
         loadThread()
     }
 
@@ -587,6 +606,10 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
 
     private fun clearSession(openLogin: Boolean) {
         if (authJob?.isActive == true) return
+        myTopicsJob?.cancel()
+        myRepliesJob?.cancel()
+        personTopicsJob?.cancel()
+        personRepliesJob?.cancel()
         forumJob?.cancel()
         threadJob?.cancel()
         voteJobs.values.forEach(Job::cancel)
@@ -602,7 +625,8 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
                 hotFeeds = emptyMap(), alerts = Rows(), favoriteForums = Rows(), favorites = Rows(),
                 myProfile = null, person = null, conversations = Rows(), conversation = null, topicAvatars = emptyMap(),
                 nextConversationPage = 1, noticeGroup = null, selectedNotice = null, messageDraft = null,
-                history = Rows(), search = null, recentForums = emptyList(),
+                history = Rows(), myTopics = Rows(), myTopicsPage = 0, myTopicsHasMore = true,
+                myReplies = Rows(), myRepliesPage = 0, myRepliesHasMore = true, search = null, recentForums = emptyList(),
                 forums = it.forums.map { view -> ForumView(view.forum) },
                 thread = null,
                 changedVotes = emptyMap(), pendingVotes = emptySet(),
@@ -632,6 +656,8 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
             snapshot.loginVisible -> cancelLogin()
             snapshot.person != null -> {
                 personJob?.cancel()
+                personTopicsJob?.cancel()
+                personRepliesJob?.cancel()
                 update { it.copy(person = null) }
             }
             snapshot.messageDraft != null -> closeMessageDraft()
@@ -642,8 +668,9 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
             snapshot.replying -> dismissReply()
             snapshot.thread != null -> {
                 threadJob?.cancel()
-                update { it.copy(thread = snapshot.thread.previous) }
-                if (state.value.thread?.let { it.posts.isEmpty() && it.error == null } == true) loadThread()
+                val returnedPerson = snapshot.thread.returnPerson
+                update { it.copy(thread = snapshot.thread.previous, person = returnedPerson ?: it.person) }
+                if (returnedPerson == null && state.value.thread?.let { it.posts.isEmpty() && it.error == null } == true) loadThread()
             }
             snapshot.selectedNotice != null -> update { it.copy(selectedNotice = null) }
             snapshot.noticeGroup != null -> update { it.copy(noticeGroup = null) }
@@ -695,8 +722,73 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         when (page) {
             ExtraPage.Favorites -> loadFavorites()
             ExtraPage.History -> loadHistory(force = true)
+            ExtraPage.MyTopics -> if (!state.value.myTopics.loaded) loadMyTopics()
+            ExtraPage.MyReplies -> if (!state.value.myReplies.loaded) loadMyReplies()
             else -> Unit
         }
+    }
+
+    private var myTopicsJob: Job? = null
+    private var myRepliesJob: Job? = null
+
+    fun loadMyTopics(refresh: Boolean = false) {
+        val current = state.value
+        if (!current.signedIn || myTopicsJob?.isActive == true || (!refresh && !current.myTopicsHasMore)) return
+        val page = if (refresh) 1 else current.myTopicsPage + 1
+        update { it.copy(myTopics = it.myTopics.copy(loading = true, error = null)) }
+        myTopicsJob = viewModelScope.launch {
+            try {
+                val result = repo.myTopics(page)
+                update {
+                    val old = if (refresh) emptyList() else it.myTopics.values
+                    val items = (old + result.items).distinctBy(TopicItem::id)
+                    it.copy(myTopics = Rows(items, loaded = true), myTopicsPage = page,
+                        myTopicsHasMore = page < result.pages && items.size > old.size)
+                }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                update { it.copy(myTopics = it.myTopics.copy(loading = false, error = message(failure))) }
+                handleExpired(failure)
+            }
+        }
+    }
+
+    fun loadMyReplies(refresh: Boolean = false) {
+        val current = state.value
+        if (!current.signedIn || myRepliesJob?.isActive == true || (!refresh && !current.myRepliesHasMore)) return
+        val page = if (refresh) 1 else current.myRepliesPage + 1
+        update { it.copy(myReplies = it.myReplies.copy(loading = true, error = null)) }
+        myRepliesJob = viewModelScope.launch {
+            try {
+                val result = repo.myReplies(page)
+                update {
+                    val old = if (refresh) emptyList() else it.myReplies.values
+                    val items = (old + result.items).distinctBy(UserReplyItem::postId)
+                    it.copy(myReplies = Rows(items, loaded = true), myRepliesPage = page,
+                        myRepliesHasMore = result.hasMore && items.size > old.size)
+                }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                update { it.copy(myReplies = it.myReplies.copy(loading = false, error = message(failure))) }
+                handleExpired(failure)
+            }
+        }
+    }
+
+    fun openReply(reply: UserReplyItem) {
+        threadJob?.cancel()
+        val current = state.value
+        val fromPerson = current.person
+        val topic = TopicItem(id = reply.topicId, title = reply.topicTitle, author = "", replies = 0, forumName = reply.forumName)
+        val thread = ThreadView(
+            topic,
+            ++nextThreadId,
+            previous = if (fromPerson != null) current.thread else null,
+            link = NgaLink.Thread(reply.topicId, null, reply.postId),
+            returnPerson = fromPerson,
+        )
+        update { it.copy(thread = thread, person = null, replying = false, replyTarget = null, replyDrafts = emptyMap(), replyError = null) }
+        loadThread()
     }
 
     fun selectHotChannel(channel: HotChannel) {
@@ -781,7 +873,7 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         searchJob?.cancel()
         val id = ++nextSearchId
         update {
-            it.copy(search = SearchView(id, it.forums.size, forum, query, initialQuery = query, previous = it.search))
+            it.copy(person = null, search = SearchView(id, it.forums.size, forum, query, initialQuery = query, previous = it.search))
         }
     }
 
@@ -1014,6 +1106,8 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         if (!state.value.signedIn) { showLogin(); return }
         state.value.myProfile?.let { openPerson(it.id); return }
         personJob?.cancel()
+        personTopicsJob?.cancel()
+        personRepliesJob?.cancel()
         stopEnriching()
         update { it.copy(person = PersonView("")) }
         personJob = viewModelScope.launch {
@@ -1024,6 +1118,7 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
                         person = PersonView(me?.id.orEmpty(), me, false, if (me == null) "暂无账号资料" else null))
                     else it
                 }
+                if (me != null && state.value.person?.id == me.id) loadPersonTopics(refresh = true)
             } catch (failure: Exception) {
                 if (failure is CancellationException) throw failure
                 update { if (it.person?.id == "") it.copy(person = PersonView("", loading = false, error = message(failure))) else it }
@@ -1035,19 +1130,134 @@ internal class ReaderViewModel(application: Application) : AndroidViewModel(appl
         if (id.isBlank()) return
         stopEnriching()
         personJob?.cancel()
+        personTopicsJob?.cancel()
+        personRepliesJob?.cancel()
         val own = state.value.myProfile?.takeIf { it.id == id }
         update { it.copy(person = PersonView(id, own, loading = own == null)) }
-        if (own != null) return
+        loadPersonTopics(refresh = true)
+        if (own == null) loadPersonProfile(id)
+    }
+
+    private fun loadPersonProfile(id: String, refresh: Boolean = false) {
+        personJob?.cancel()
+        update { state -> state.person?.takeIf { it.id == id }?.let {
+            state.copy(person = it.copy(loading = true, error = null))
+        } ?: state }
         personJob = viewModelScope.launch {
             try {
-                val profile = repo.profile(id)
-                update {
-                    if (it.person?.id == id) it.copy(person = PersonView(id, profile, false,
-                        if (profile == null) "暂无公开资料" else null)) else it
+                val profile = repo.profile(id, refresh)
+                update { state -> state.person?.takeIf { it.id == id }?.let {
+                    state.copy(person = it.copy(profile = profile, loading = false,
+                        error = if (profile == null) "暂无公开资料" else null))
+                } ?: state }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                update { state -> state.person?.takeIf { it.id == id }?.let {
+                    state.copy(person = it.copy(loading = false, error = message(failure)))
+                } ?: state }
+                handleExpired(failure)
+            }
+        }
+    }
+
+    fun refreshPerson() {
+        val person = state.value.person ?: return
+        if (person.id.isBlank()) { openMyProfile(); return }
+        loadPersonProfile(person.id, refresh = true)
+        if (person.selectedTab == 0) loadPersonTopics(refresh = true) else loadPersonReplies(refresh = true)
+    }
+
+    fun toggleFollowPerson() {
+        val current = state.value
+        if (!current.signedIn) { showLogin(); return }
+        val person = current.person ?: return
+        val profile = person.profile ?: return
+        if (person.following || profile.id == current.myProfile?.id) return
+        val target = !profile.followed
+        val optimistic = profile.copy(
+            followed = target,
+            followersCount = (profile.followersCount + if (target) 1 else -1).coerceAtLeast(0),
+        )
+        update { s -> s.person?.takeIf { it.id == person.id }?.let { s.copy(person = it.copy(profile = optimistic, following = true)) } ?: s }
+        viewModelScope.launch {
+            try {
+                repo.setFollowUser(profile.id, target)
+                update { s ->
+                    val next = s.person?.takeIf { it.id == person.id }?.let { s.copy(person = it.copy(following = false)) } ?: s
+                    next.copy(message = if (target) "已关注" else "已取消关注")
                 }
             } catch (failure: Exception) {
                 if (failure is CancellationException) throw failure
-                update { if (it.person?.id == id) it.copy(person = PersonView(id, loading = false, error = message(failure))) else it }
+                update { s ->
+                    val reverted = s.person?.takeIf { it.id == person.id }?.let {
+                        s.copy(person = it.copy(profile = profile, following = false))
+                    } ?: s
+                    reverted.copy(message = message(failure))
+                }
+            }
+        }
+    }
+
+    fun selectPersonTab(tab: Int) {
+        if (tab !in 0..1) return
+        update { state -> state.person?.let { state.copy(person = it.copy(selectedTab = tab)) } ?: state }
+        val person = state.value.person ?: return
+        if (tab == 0 && !person.topics.loaded && !person.topics.loading) loadPersonTopics(refresh = true)
+        if (tab == 1 && !person.replies.loaded && !person.replies.loading) loadPersonReplies(refresh = true)
+    }
+
+    fun loadPersonTopics(refresh: Boolean = false) {
+        val person = state.value.person ?: return
+        if (!person.id.matches(Regex("[1-9][0-9]*")) || (!refresh && (person.topics.loading || !person.topicsHasMore))) return
+        if (refresh) personTopicsJob?.cancel()
+        val id = person.id
+        val page = if (refresh) 1 else person.topicsPage + 1
+        update { state -> state.person?.takeIf { it.id == id }?.let {
+            state.copy(person = it.copy(topics = it.topics.copy(loading = true, error = null)))
+        } ?: state }
+        personTopicsJob = viewModelScope.launch {
+            try {
+                val result = repo.userTopics(id, page)
+                update { state -> state.person?.takeIf { it.id == id }?.let {
+                    val old = if (refresh) emptyList() else it.topics.values
+                    val items = (old + result.items).distinctBy(TopicItem::id)
+                    state.copy(person = it.copy(topics = Rows(items, loaded = true), topicsPage = page,
+                        topicsHasMore = page < result.pages && items.size > old.size))
+                } ?: state }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                update { state -> state.person?.takeIf { it.id == id }?.let {
+                    state.copy(person = it.copy(topics = it.topics.copy(loading = false, error = message(failure))))
+                } ?: state }
+                handleExpired(failure)
+            }
+        }
+    }
+
+    fun loadPersonReplies(refresh: Boolean = false) {
+        val person = state.value.person ?: return
+        if (!person.id.matches(Regex("[1-9][0-9]*")) || (!refresh && (person.replies.loading || !person.repliesHasMore))) return
+        if (refresh) personRepliesJob?.cancel()
+        val id = person.id
+        val page = if (refresh) 1 else person.repliesPage + 1
+        update { state -> state.person?.takeIf { it.id == id }?.let {
+            state.copy(person = it.copy(replies = it.replies.copy(loading = true, error = null)))
+        } ?: state }
+        personRepliesJob = viewModelScope.launch {
+            try {
+                val result = repo.userReplies(id, page)
+                update { state -> state.person?.takeIf { it.id == id }?.let {
+                    val old = if (refresh) emptyList() else it.replies.values
+                    val items = (old + result.items).distinctBy(UserReplyItem::postId)
+                    state.copy(person = it.copy(replies = Rows(items, loaded = true), repliesPage = page,
+                        repliesHasMore = result.hasMore && items.size > old.size))
+                } ?: state }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                update { state -> state.person?.takeIf { it.id == id }?.let {
+                    state.copy(person = it.copy(replies = it.replies.copy(loading = false, error = message(failure))))
+                } ?: state }
+                handleExpired(failure)
             }
         }
     }

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Styled to match Oolong Me-tab icons (1.8dp stroke, 47% inner detail). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M5.2,4.5 h13.6 a2,2 0 0,1 2,2 v9.2 a2,2 0 0,1 -2,2 h-9.3 l-3.9,2.8 a0.6,0.6 0 0,1 -0.95,-0.48 v-2.32 h-0.45 a2,2 0 0,1 -1.0,-2 v-9.2 a2,2 0 0,1 2,-2 z"
+        android:strokeWidth="1.8"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M8,9.3 h8 M8,13 h5.2"
+        android:strokeWidth="1.8"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeAlpha="0.47" />
+</vector>

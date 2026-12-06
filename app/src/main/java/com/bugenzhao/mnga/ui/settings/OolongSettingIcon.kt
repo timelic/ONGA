@@ -31,6 +31,8 @@ enum class SettingIcon(@get:DrawableRes val drawable: Int) {
     Chevron(R.drawable.oolong_setting_chevron),
     Expand(R.drawable.oolong_setting_expand),
     Check(R.drawable.oolong_setting_check),
+    About(R.drawable.oolong_setting_about),
+    Reply(R.drawable.oolong_setting_reply),
 }
 
 @Composable

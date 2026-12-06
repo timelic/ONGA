@@ -35,6 +35,8 @@ internal fun OolongSettingsHome(
     onAppearance: () -> Unit,
     onReading: () -> Unit,
     onSignOut: () -> Unit,
+    onClearCache: () -> Unit,
+    themeName: String,
 ) {
     val scroll = rememberLazyListState()
     val colors = LocalOolongColors.current
@@ -48,7 +50,7 @@ internal fun OolongSettingsHome(
             PreferenceGroup {
                 PrefsRow(
                     title = if (signedIn) profile?.name.orEmpty().ifBlank { "NGA 账号" } else "登录 NGA",
-                    summary = if (signedIn) "个人资料" else null,
+                    summary = if (signedIn) listOfNotNull(profile?.id?.takeIf { it.isNotBlank() }?.let { "UID $it" }, profile?.group?.takeIf { it.isNotBlank() }).joinToString(" · ") else null,
                     modifier = preferenceAction(onAccount),
                 ) {
                     AccountAvatar(profile, Modifier.size(34.dp))
@@ -59,14 +61,19 @@ internal fun OolongSettingsHome(
         item("preferences") {
             Spacer(Modifier.height(8.dp))
             PreferenceGroup {
-                SettingsLink("外观", SettingIcon.Appearance, onAppearance)
+                PrefsRow("主题选择", summary = themeName, icon = SettingIcon.Appearance, modifier = preferenceAction(onAppearance)) {
+                    OolongSettingIcon(SettingIcon.Chevron, Modifier.size(20.dp), colors.textSecondary)
+                }
                 PreferenceDivider()
                 SettingsLink("阅读与数据", SettingIcon.Reading, onReading)
             }
         }
-        if (signedIn) item("sign-out") {
+        item("data-account") {
             Spacer(Modifier.height(8.dp))
-            PreferenceGroup { SettingsLink("退出登录", SettingIcon.SignOut, onSignOut) }
+            PreferenceGroup {
+                SettingsLink("清理阅读缓存", SettingIcon.Cache, onClearCache)
+                if (signedIn) { PreferenceDivider(); SettingsLink("退出登录", SettingIcon.SignOut, onSignOut) }
+            }
         }
         item("bottom-space") { Spacer(Modifier.height(20.dp)) }
     }

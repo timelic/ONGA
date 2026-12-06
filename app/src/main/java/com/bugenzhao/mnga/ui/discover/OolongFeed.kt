@@ -242,7 +242,7 @@ private fun FeedSurface(
         ) {
             item(key = "FeedHeader") { header() }
             items(items, key = TopicItem::feedKey) { topic ->
-                FeedCard(
+                OolongTopicCard(
                     topic = topic,
                     showForum = showForum,
                     onClick = { onTopic(topic) },
@@ -261,7 +261,7 @@ private fun FeedSurface(
 }
 
 @Composable
-private fun FeedCard(
+internal fun OolongTopicCard(
     topic: TopicItem, showForum: Boolean, onClick: () -> Unit,
     onTag: (String) -> Unit, onAuthor: (() -> Unit)?,
 ) {

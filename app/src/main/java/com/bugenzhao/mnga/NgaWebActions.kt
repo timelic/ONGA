@@ -42,6 +42,12 @@ internal class NgaWebActions(private val web: NgaWebApi) {
         web.request("/nuke.php", topicFavorite(action), session, mapOf(idKey to topic.id, "folder" to folder))
     }
 
+    fun setFollowUser(session: NgaSession, uid: String, follow: Boolean) {
+        require(uid.matches(PositiveId))
+        val act = if (follow) "follow" else "unfollow"
+        web.request("/nuke.php", mapOf("__lib" to "follow_v2", "__act" to act), session, mapOf("type" to "1", "id" to uid))
+    }
+
     fun vote(session: NgaSession, key: PostVoteKey, vote: PostVote): Int {
         require(key.topicId.matches(PositiveId) && (key.postId == "0" || key.postId.matches(PositiveId)))
         require(vote != PostVote.None)

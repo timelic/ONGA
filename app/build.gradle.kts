@@ -76,4 +76,5 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")
     implementation("io.coil-kt.coil3:coil-gif:3.6.3")
     implementation("io.github.panpf.zoomimage:zoomimage-compose-coil3:1.7.0")
+    implementation("androidx.palette:palette-ktx:1.0.0")
 }

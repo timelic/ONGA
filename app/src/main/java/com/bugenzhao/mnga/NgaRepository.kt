@@ -103,6 +103,24 @@ internal class NgaRepository(context: Context) {
         appApi.hotTopics(channel, page, liveSession, ::forumName).also { debugRoute("hot ${channel.name} loaded") }
     }
 
+    suspend fun userTopics(uid: String, page: Int): TopicPage = serialized {
+        webReader.userTopics(liveSession, uid, page)
+    }
+
+    suspend fun userReplies(uid: String, page: Int): MessagePage<UserReplyItem> = serialized {
+        webReader.userReplies(liveSession, uid, page)
+    }
+
+    suspend fun myTopics(page: Int): TopicPage = serialized {
+        val account = requireSession()
+        webReader.userTopics(account, account.uid, page)
+    }
+
+    suspend fun myReplies(page: Int): MessagePage<UserReplyItem> = serialized {
+        val account = requireSession()
+        webReader.userReplies(account, account.uid, page)
+    }
+
     suspend fun favoriteForums(): List<ForumItem> = serialized {
         val account = requireSession()
         appList("favorite forums") { appApi.favoriteForums(account) } ?: webActions.favoriteForums(account)
@@ -127,6 +145,13 @@ internal class NgaRepository(context: Context) {
     suspend fun setFavoriteTopic(topic: TopicItem, favorite: Boolean) = serialized {
         val account = requireSession()
         webActions.setFavoriteTopic(account, favoriteFolder(account), topic, favorite)
+    }
+
+    suspend fun setFollowUser(uid: String, follow: Boolean): Unit = serialized {
+        val account = requireSession()
+        webActions.setFollowUser(account, uid, follow)
+        profiles.remove(uid)
+        Unit
     }
 
     suspend fun history(): List<TopicItem> = serialized { readerStore.history(currentUid) }
@@ -157,9 +182,9 @@ internal class NgaRepository(context: Context) {
         currentUid.takeIf(::validRemoteId)?.let { requestProfile(it) }
     }
 
-    suspend fun profile(id: String): NgaProfile? {
+    suspend fun profile(id: String, refresh: Boolean = false): NgaProfile? {
         if (!validRemoteId(id)) return null
-        return serialized { requestProfile(id) }
+        return serialized { requestProfile(id, refresh) }
     }
 
     suspend fun topicAuthorAvatar(authorId: String): String {
@@ -189,9 +214,9 @@ internal class NgaRepository(context: Context) {
         }
     }
 
-    private fun requestProfile(id: String): NgaProfile {
+    private fun requestProfile(id: String, refresh: Boolean = false): NgaProfile {
         val now = SystemClock.elapsedRealtime()
-        profiles.get(id)?.takeIf { it.expiresAt > now }?.let { return it.result }
+        if (!refresh) profiles.get(id)?.takeIf { it.expiresAt > now }?.let { return it.result }
         val profile = appApi.profile(id, liveSession)
         debugRoute("profile loaded")
         profiles.put(id, ProfileCache(profile, now + 15 * 60_000L))

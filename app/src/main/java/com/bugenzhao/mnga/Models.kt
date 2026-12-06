@@ -51,6 +51,18 @@ data class NgaProfile(
     val avatar: String,
     val signature: String = "",
     val postCount: Int = 0,
+    val group: String = "",
+    val followingCount: Int = 0,
+    val followersCount: Int = 0,
+    val likesCount: Int = 0,
+    val giftsCount: Int = 0,
+    val followed: Boolean = false,
+)
+
+data class UserReplyItem(
+    val postId: String, val topicId: String, val topicTitle: String, val content: String,
+    val postedAt: Long = 0L, val forumName: String = "", val author: String = "",
+    val authorAvatar: String = "",
 )
 
 data class NgaConversation(

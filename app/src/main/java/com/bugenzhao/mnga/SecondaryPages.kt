@@ -1,5 +1,7 @@
 package com.bugenzhao.mnga
 
+import android.graphics.Typeface
+import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -27,7 +29,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
+import oolong.core.designsystem.theme.Motion
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,44 +63,55 @@ internal fun ProfilePage(
     open: (ExtraPage) -> Unit,
     profilePage: () -> Unit,
     recentThread: String?,
+    favoriteCount: Int,
+    currentThemeName: String,
 ) {
     val scroll = rememberLazyListState()
     val colors = LocalOolongColors.current
     LazyColumn(state = scroll, contentPadding = padding, modifier = Modifier.fillMaxSize().oolongPageScroll(scroll)) {
         item("account") {
-            val onAccount = if (signedIn) profilePage else login
-            val accountName = profile?.name.orEmpty().ifBlank { if (signedIn) "NGA 账号" else "登录 NGA" }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-                    .clickable(interactionSource = null, indication = PressFeedback.overlay(Corners.lg),
-                        role = Role.Button, onClick = onAccount)
-                    .padding(top = 12.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(accountName, color = colors.text, fontSize = 24.sp, lineHeight = 32.sp,
-                        fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            if (signedIn) profile?.signature.orEmpty().ifBlank { "个人资料" } else "登录账号",
-                            color = colors.textSecondary, fontSize = 12.sp, lineHeight = 18.sp,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
-                        )
-                        OolongSettingIcon(SettingIcon.Chevron, Modifier.size(16.dp), colors.textSecondary)
+            val headerClick = if (signedIn) Modifier.clickable(
+                interactionSource = null,
+                indication = PressFeedback.overlay(Corners.lg),
+                role = Role.Button,
+                onClick = profilePage,
+            ) else Modifier
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).then(headerClick).padding(top = 12.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.Bottom) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (signedIn) profile?.name.orEmpty().ifBlank { "NGA 账号" } else "未登录",
+                        color = colors.text, fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (signedIn) {
+                        Spacer(Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(profile?.let { "UID ${it.id}" + it.group.takeIf(String::isNotBlank)?.let { group -> " · $group" }.orEmpty() } ?: "个人资料",
+                                color = colors.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false))
+                            OolongSettingIcon(SettingIcon.Chevron, Modifier.size(16.dp), colors.textSecondary)
+                        }
+                    } else {
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = login, shape = Corners.full) { Text("登录", fontWeight = FontWeight.Bold) }
                     }
                 }
-                AccountAvatar(profile, Modifier.size(56.dp))
+                AccountAvatar(if (signedIn) profile else null, Modifier.size(56.dp))
             }
         }
-        if (signedIn && profile != null) item("posts") {
-            Column(
-                Modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 24.dp)
-                    .clickable(interactionSource = null, indication = PressFeedback.overlay(Corners.md),
-                        role = Role.Button, onClick = profilePage),
-            ) {
-                Text(profile.postCount.toString(), color = colors.text, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-                Text("发帖", color = colors.textSecondary, fontSize = 12.sp)
+        if (signedIn && profile != null) item("stats") {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp)) {
+                listOf("关注" to profile.followingCount, "粉丝" to profile.followersCount,
+                    "获赞" to profile.likesCount, "礼物" to profile.giftsCount).forEach { (label, count) ->
+                    val number by animateIntAsState(count, Motion.settle(), label = label)
+                    Column(Modifier.weight(1f)) {
+                        Text(number.toString(), color = colors.text, fontSize = 28.sp, lineHeight = 28.sp,
+                            fontFamily = rememberStatNumerals(), maxLines = 1,
+                            style = LocalTextStyle.current.copy(lineHeightStyle = LineHeightStyle(
+                                LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both)))
+                        Spacer(Modifier.height(4.dp))
+                        Text(label, color = colors.textSecondary, fontSize = 12.sp)
+                    }
+                }
             }
         } else item("account-space") { Spacer(Modifier.height(16.dp)) }
         item("shortcuts") {
@@ -102,21 +119,33 @@ internal fun ProfilePage(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                ProfileShortcut("我的收藏", SettingIcon.Bookmark, modifier = Modifier.weight(1f).fillMaxHeight()) {
+                ProfileShortcut("我的收藏", SettingIcon.Bookmark, if (favoriteCount > 0) "共 ${favoriteCount} 帖" else null, modifier = Modifier.weight(1f).fillMaxHeight()) {
                     open(ExtraPage.Favorites)
                 }
-                ProfileShortcut("浏览历史", SettingIcon.History, recentThread, Modifier.weight(1f).fillMaxHeight()) {
+                ProfileShortcut("浏览记录", SettingIcon.History, recentThread, Modifier.weight(1f).fillMaxHeight()) {
                     open(ExtraPage.History)
                 }
             }
         }
         item("menu") {
             Column(Modifier.padding(top = 16.dp)) {
-                MenuRow("外观", SettingIcon.Appearance) { open(ExtraPage.Appearance) }
+                if (signedIn) {
+                    MenuRow("我的主题", SettingIcon.Reading) { open(ExtraPage.MyTopics) }
+                    MenuRow("我的回复", SettingIcon.Reply) { open(ExtraPage.MyReplies) }
+                }
+                MenuRow("主题选择", SettingIcon.Appearance, currentThemeName) { open(ExtraPage.Appearance) }
+                Spacer(Modifier.height(16.dp))
                 MenuRow("设置", SettingIcon.Settings) { open(ExtraPage.Settings) }
+                MenuRow("关于", SettingIcon.About) { open(ExtraPage.About) }
             }
         }
     }
+}
+
+@Composable
+internal fun rememberStatNumerals(): FontFamily {
+    val assets = LocalContext.current.assets
+    return remember(assets) { FontFamily(Typeface.createFromAsset(assets, "bebas.ttf")) }
 }
 
 @Composable
@@ -349,39 +378,6 @@ internal fun MessageComposeDialog(
 }
 
 @Composable
-internal fun PersonPage(state: PersonView, padding: PaddingValues, retry: () -> Unit) {
-    val scroll = rememberLazyListState()
-    LazyColumn(state = scroll, contentPadding = padding,
-        modifier = Modifier.fillMaxSize().oolongPageScroll(scroll)) {
-        if (state.profile == null) {
-            item { ListStatus(state.loading, state.error, "暂无公开资料", retry) }
-        } else {
-            val profile = state.profile
-            item {
-                SectionCard {
-                    Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        AccountAvatar(profile, Modifier.size(76.dp))
-                        Spacer(Modifier.height(12.dp))
-                        Text(profile.name.ifBlank { "论坛用户" }, style = MaterialTheme.typography.h5)
-                        Spacer(Modifier.height(6.dp))
-                        Text("帖子 ${profile.postCount}", color = MaterialTheme.colors.onSurface.copy(alpha = 0.65f))
-                    }
-                }
-            }
-            if (profile.signature.isNotBlank()) item {
-                SectionCard {
-                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                        Text("签名", fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(6.dp))
-                        Text(profile.signature)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 internal fun ConversationPage(
     view: ConversationView,
     padding: PaddingValues,
@@ -475,7 +471,7 @@ private fun SectionCard(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun MenuRow(title: String, icon: SettingIcon, open: () -> Unit) {
+private fun MenuRow(title: String, icon: SettingIcon, detail: String? = null, open: () -> Unit) {
     val colors = LocalOolongColors.current
     Row(
         Modifier.fillMaxWidth()
@@ -487,7 +483,10 @@ private fun MenuRow(title: String, icon: SettingIcon, open: () -> Unit) {
         OolongSettingIcon(icon, Modifier.size(24.dp), colors.text)
         Spacer(Modifier.width(16.dp))
         Text(title, Modifier.weight(1f), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-        OolongSettingIcon(SettingIcon.Chevron, Modifier.size(20.dp), colors.textSecondary)
+        if (detail != null) {
+            Text(detail, color = colors.textSecondary, fontSize = 12.sp)
+            OolongSettingIcon(SettingIcon.Chevron, Modifier.padding(start = 4.dp).size(18.dp), colors.textSecondary)
+        }
     }
 }
 

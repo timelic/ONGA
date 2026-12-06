@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,6 +36,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -50,6 +52,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -63,6 +66,7 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
@@ -74,6 +78,8 @@ import dev.chrisbanes.haze.rememberHazeState
 import oolong.core.designsystem.theme.LocalReduceMotion
 import oolong.core.designsystem.theme.Motion
 import oolong.core.designsystem.theme.SmoothCornerShape
+
+import kotlin.math.roundToInt
 
 internal val TopBarRowHeight = 56.dp
 private val TopBarItemHeight = 48.dp
@@ -108,6 +114,8 @@ fun OolongScaffold(
     holdTopBarGlass: Boolean = false,
     topBarHideProgress: (() -> Float)? = null,
     onTitleClick: (() -> Unit)? = null,
+    pinnedOffset: () -> Int = { 0 },
+    pinnedContent: (@Composable () -> Unit)? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val state = rememberHazeState()
@@ -184,9 +192,22 @@ fun OolongScaffold(
                 }
                 Box(modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter)) {
                     val hideProgress = topBarHideProgress?.invoke()?.coerceIn(0f, 1f) ?: 0f
+                    var pinnedHeightPx by remember { mutableIntStateOf(0) }
+                    val extraOffsetPx = pinnedOffset().coerceAtLeast(0)
+                    val topBarRowPx = with(density) { TopBarRowHeight.toPx() }
+                    val hiddenPx = (topBarRowPx * hideProgress).roundToInt()
+                    val glassHeight = if (pinnedContent != null) {
+                        val uncoveredPx = minOf(extraOffsetPx, pinnedHeightPx)
+                        val coveredPinnedDp = with(density) { (pinnedHeightPx - uncoveredPx).coerceAtLeast(0).toDp() }
+                        val visibleBarDp = with(density) { (topBarRowPx - hiddenPx).coerceAtLeast(0f).toDp() }
+                        top + visibleBarDp + coveredPinnedDp + TopBarEdgeExtend
+                    } else {
+                        top + lerp(TopBarRowHeight + TopBarEdgeExtend, 16.dp, hideProgress)
+                    }
                     Box(modifier = Modifier
                         .fillMaxWidth()
-                        .height(top + lerp(TopBarRowHeight + TopBarEdgeExtend, 16.dp, hideProgress))
+                        .height(glassHeight)
+                        .lensTarget()
                         .topBarGlass(edgeStrength, stableBlur = topBarContent != null))
 
                     Column(
@@ -195,8 +216,8 @@ fun OolongScaffold(
                         ),
                     ) {
                         if (topBarContent == null) {
-                            if (hideProgress < 1f) {
-                                Box(Modifier.fillMaxWidth().clipToBounds()) {
+                            Box(Modifier.fillMaxWidth().height(TopBarRowHeight).clipToBounds()) {
+                                if (hideProgress < 1f) {
                                     Box(Modifier.graphicsLayer {
                                         alpha = 1f - hideProgress
                                         if (!reduceMotion) translationY = -TopBarRowHeight.toPx() * hideProgress
@@ -217,6 +238,16 @@ fun OolongScaffold(
                         } else {
                             Box(Modifier.fillMaxWidth().height(TopBarRowHeight), contentAlignment = Alignment.Center) {
                                 topBarContent(fraction.coerceIn(0f, 1f))
+                            }
+                        }
+                        if (pinnedContent != null) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .onSizeChanged { pinnedHeightPx = it.height }
+                                    .offset { IntOffset(0, extraOffsetPx - hiddenPx) },
+                            ) {
+                                pinnedContent()
                             }
                         }
                     }

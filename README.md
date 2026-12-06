@@ -35,29 +35,33 @@ Bunga 是一个 Android NGA 第三方客户端。界面基于 Oolong 的设计�
 | 通知 | `nuke.php` 的 `noti/get_all` |
 | 私信 | `nuke.php` 的 `message/message`，使用 `act=list` 和 `act=read` |
 
-## 构建
+## 构建与安装
 
-需要 JDK 17 和 Android SDK 37.1。项目使用 Gradle Wrapper。
+在项目根目录使用 Gradle Wrapper。需要 JDK 17 或以上及 Android SDK 37.1。
 
-```bash
-./gradlew :app:assembleDebug
-```
+日常开发用 `./gradlew :app:assembleDebug`，默认包名是 `local.mnga.login`，使用本机调试密钥。APK 位于 `app/build/outputs/apk/debug/`。
 
-默认应用 ID 为 `local.mnga.login`。开发版 APK 位于 `app/build/outputs/apk/debug/`。
+### 更新手机上的 Bunga 预览包
 
-内测包可以使用指定的 PKCS#12 密钥签名，密钥别名为 `eval`。
-
-```bash
-export NGA_PILOT_SIGNING_PASSWORD='密钥库密码'
-./gradlew :app:assembleRelease -PpilotKeystore=/path/to/key.p12
-```
-
-Release APK 位于 `app/build/outputs/apk/release/`。使用相同的应用 ID 和签名覆盖安装，可以沿用原安装中的会话和本机数据。
-
-已安装使用本机调试密钥签名的 `local.bunga.preview` 时，可以用同一密钥构建 Release APK 来测量真机性能。
+手机上的预览包是 `local.bunga.preview`。继续使用同一份 Android 调试密钥（默认在 `~/.android/debug.keystore`）签名。覆盖安装时沿用包名和签名，才能保留登录态和本机数据。
 
 ```bash
 ./gradlew :app:assembleRelease -PapplicationIdOverride=local.bunga.preview -PsignPreviewRelease=true
+adb install --no-streaming -r app/build/outputs/apk/release/app-release.apk
+```
+
+签名内测包使用 `./gradlew :app:assembleRelease -PpilotKeystore=/path/to/key.p12`。沿用内测密钥，别名为 `eval`，密码通过环境变量 `NGA_PILOT_SIGNING_PASSWORD` 提供。默认包名是 `local.mnga.login`，可用 `-PapplicationIdOverride` 指定原内测包的包名。
+
+### 真机测性能
+
+日常预览和性能测试都用 Release 包。Release 启用 R8 和资源缩减，并附带 [Baseline Profile](app/src/main/baseline-prof.txt)，供 Android 预编译启动、版面首滑及底栏首次切换涉及的代码。
+
+测冷启动或首滑时，用下面的命令代替普通 APK 安装，将同一次构建的 `.dm` 与 APK 一起装入。示例适用于 Android 12（API 31）及以上，其他版本可查产物目录中的 `output-metadata.json`。在支持 `pm art dump` 的设备上，`status=speed-profile` 表示预编译已生效。
+
+```bash
+release_dir=app/build/outputs/apk/release
+adb install-multiple -r --no-streaming "$release_dir/app-release.apk" "$release_dir/baselineProfiles/0/app-release.dm"
+adb shell pm art dump local.bunga.preview
 ```
 
 ## 项目结构

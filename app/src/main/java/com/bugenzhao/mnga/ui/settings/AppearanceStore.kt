@@ -73,3 +73,13 @@ class AppearanceStore(context: Context) {
     private fun glassClarity(value: Float): Float =
         if (value.isFinite()) value.coerceIn(0f, 1f) else DefaultGlassClarity
 }
+
+fun Accent.displayName(): String = when (this) {
+    Accent.Black -> "墨黑"
+    Accent.Blue -> "海蓝"
+    Accent.Purple -> "堇紫"
+    Accent.Pink -> "樱粉"
+    Accent.Red -> "朱红"
+    Accent.Green -> "竹青"
+    Accent.System -> "随壁纸"
+}

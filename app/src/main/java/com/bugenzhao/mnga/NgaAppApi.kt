@@ -67,7 +67,21 @@ internal class NgaAppApi {
         }
         val signature = user.string("signature").ifBlank { user.string("sign") }
             .replace("<br/>", "\n").replace(SignatureTag, "").htmlText()
-        return NgaProfile(id, name, avatar.orEmpty(), signature, user.optInt("posts", user.optInt("postnum")).coerceAtLeast(0))
+        val info = user.optJSONArray("more_info")
+        var likes = 0
+        var gifts = 0
+        if (info != null) for (i in 0 until info.length()) {
+            val entry = info.optJSONObject(i) ?: continue
+            when (entry.optInt("type")) {
+                8 -> likes = entry.optInt("data").coerceAtLeast(0)
+                9 -> gifts = entry.optInt("data").coerceAtLeast(0)
+            }
+        }
+        return NgaProfile(id, name, avatar.orEmpty(), signature, user.optInt("posts", user.optInt("postnum")).coerceAtLeast(0),
+            group = user.string("group").htmlText(),
+            followingCount = user.optInt("follow_num", user.optInt("follow_to_num", 0)).coerceAtLeast(0),
+            followersCount = user.optInt("follow_by_num", 0).coerceAtLeast(0), likesCount = likes, giftsCount = gifts,
+            followed = user.optInt("follow", user.optInt("followed", 0)) > 0 || user.optBoolean("followed", false))
     }
 
     fun hotTopics(channel: HotChannel, page: Int, session: NgaSession?, forumName: (String) -> String): HotPage {

@@ -64,8 +64,11 @@ import com.bugenzhao.mnga.ui.settings.LocalOolongColors
 import com.bugenzhao.mnga.ui.settings.MngaReadingSettings
 import com.bugenzhao.mnga.ui.settings.OolongAppearance
 import com.bugenzhao.mnga.ui.settings.OolongSegments
+import com.bugenzhao.mnga.ui.settings.OolongAboutPage
+import com.bugenzhao.mnga.ui.settings.MyRepliesPage
 import com.bugenzhao.mnga.ui.settings.OolongSettingsHome
 import com.bugenzhao.mnga.ui.settings.OolongTheme
+import com.bugenzhao.mnga.ui.settings.displayName
 import com.bugenzhao.mnga.ui.settings.ThemeMode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -284,7 +287,8 @@ private fun Reader(model: ReaderViewModel, appearance: AppearanceStore) {
                                         { model.loadInbox(force = true) }, model::openNoticeGroup,
                                         { model.loadConversations() }, model::openConversation)
                                     3 -> ProfilePage(state.signedIn, state.myProfile, padding, model::showLogin,
-                                        model::openExtra, model::openMyProfile, state.history.values.firstOrNull()?.title)
+                                        model::openExtra, model::openMyProfile, state.history.values.firstOrNull()?.title,
+                                        state.favorites.values.size, appearance.value.accent.displayName())
                                 }
                             }
                         }
@@ -356,11 +360,14 @@ private fun Reader(model: ReaderViewModel, appearance: AppearanceStore) {
                         val page = requireNotNull(route.extra)
                         val title = when (page) {
                             ExtraPage.Settings -> "设置"
-                            ExtraPage.Appearance -> "外观"
+                            ExtraPage.Appearance -> "主题选择"
                             ExtraPage.Reading -> "阅读与数据"
                             ExtraPage.Favorites -> "我的收藏"
-                            ExtraPage.History -> "浏览历史"
+                            ExtraPage.History -> "浏览记录"
                             ExtraPage.Search -> "搜索"
+                            ExtraPage.MyTopics -> "我的主题"
+                            ExtraPage.MyReplies -> "我的回复"
+                            ExtraPage.About -> "关于"
                         }
                         if (page == ExtraPage.Search) {
                             val search = requireNotNull(route.search)
@@ -379,11 +386,28 @@ private fun Reader(model: ReaderViewModel, appearance: AppearanceStore) {
                                     onAppearance = { model.openExtra(ExtraPage.Appearance) },
                                     onReading = { model.openExtra(ExtraPage.Reading) },
                                     onSignOut = { confirmSignOut = true },
+                                    onClearCache = { confirmClearCache = true },
+                                    themeName = appearance.value.accent.displayName(),
                                 )
                                 ExtraPage.Appearance -> OolongAppearance(appearance.value, appearance::save, padding)
                                 ExtraPage.Reading -> MngaReadingSettings(model.reading.value, model.reading::save,
                                     { confirmClearCache = true }, padding)
                                 ExtraPage.Search -> Unit
+                                ExtraPage.About -> OolongAboutPage(padding)
+                                ExtraPage.MyTopics -> if (state.signedIn) {
+                                    OolongHot(media(state.myTopics.values), state.myTopics.loading && state.myTopics.values.isEmpty(),
+                                        if (state.myTopics.values.isEmpty()) state.myTopics.error else null,
+                                        model::openTopic, model::searchTag, { model.loadMyTopics(refresh = true) }, rememberLazyListState(), padding,
+                                        onVisibleTopics = model::enrichVisible, onAuthor = model::openPerson,
+                                        onLoadMore = { model.loadMyTopics() }, hasMore = state.myTopicsHasMore,
+                                        loadingMore = state.myTopics.loading && state.myTopics.values.isNotEmpty(),
+                                        appendError = state.myTopics.error.takeIf { state.myTopics.values.isNotEmpty() })
+                                } else SignInPrompt(padding, model::showLogin)
+                                ExtraPage.MyReplies -> if (state.signedIn) {
+                                    MyRepliesPage(state.myReplies.values, state.myReplies.loading, state.myReplies.error, state.myRepliesHasMore, state.myProfile, padding,
+                                        { model.loadMyReplies(refresh = true) }, { model.loadMyReplies() }, model::openReply,
+                                        { reply -> model.openTopic(TopicItem(id = reply.topicId, title = reply.topicTitle, author = "", replies = 0, forumName = reply.forumName)) })
+                                } else SignInPrompt(padding, model::showLogin)
                                 ExtraPage.Favorites -> if (state.signedIn) {
                                     OolongHot(media(state.favorites.values), state.favorites.loading, state.favorites.error,
                                         model::openTopic, model::searchTag, { model.loadFavorites(force = true) }, rememberLazyListState(), padding,
@@ -397,10 +421,33 @@ private fun Reader(model: ReaderViewModel, appearance: AppearanceStore) {
                     }
                     Section.Person -> {
                         val person = state.person
-                        OolongScaffold("个人资料", onBack = model::goBack) { padding ->
-                            if (person != null) PersonPage(person, padding) {
-                                if (person.id.isBlank()) model.openMyProfile() else model.openPerson(person.id)
-                            }
+                        val isSelf = person?.id?.isNotBlank() == true && person.id == state.myProfile?.id
+                        val listState = rememberSaveable(person?.id.orEmpty(), saver = LazyListState.Saver) { LazyListState() }
+                        val headerScroll = rememberPersonHeaderScrollState(listState)
+                        OolongScaffold(
+                            title = "",
+                            scrolledTitle = person?.profile?.name.orEmpty().ifBlank { "个人主页" },
+                            sampleContent = false,
+                            onBack = model::goBack,
+                            topBarHideProgress = { headerScroll.hideProgress },
+                            pinnedOffset = { headerScroll.pinnedOffsetPx },
+                            pinnedContent = if (person?.profile != null && headerScroll.headerHeightPx > 0) {
+                                {
+                                    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                                        OolongSegments(
+                                            labels = listOf("帖子", "回复"),
+                                            selected = person.selectedTab,
+                                            onSelect = model::selectPersonTab,
+                                            fill = true,
+                                        )
+                                    }
+                                }
+                            } else null,
+                        ) { padding ->
+                            if (person != null) PersonPage(person, isSelf, headerScroll, padding, media(person.topics.values), model::refreshPerson,
+                                model::toggleFollowPerson, { model.loadPersonTopics() }, { model.loadPersonReplies() },
+                                model::openTopic, model::searchTag, model::openPerson, model::openReply,
+                                { reply -> model.openTopic(TopicItem(id = reply.topicId, title = reply.topicTitle, author = "", replies = 0, forumName = reply.forumName)) })
                         }
                     }
                     Section.NoticeGroup -> {

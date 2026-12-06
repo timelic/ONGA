@@ -27,6 +27,44 @@ internal class NgaWebReader(private val web: NgaWebApi) {
         return root.toTopicPage(page, forum.name)
     }
 
+    fun userTopics(session: NgaSession?, uid: String, page: Int): TopicPage {
+        require(uid.matches(PositiveWebId) && page > 0)
+        return web.requestXml("/thread.php", mapOf("authorid" to uid, "page" to page.toString()), session).toTopicPage(page)
+    }
+
+    fun userReplies(session: NgaSession?, uid: String, page: Int): MessagePage<UserReplyItem> {
+        require(uid.matches(PositiveWebId) && page > 0)
+        val root = web.requestXml("/thread.php", mapOf("searchpost" to "1", "authorid" to uid, "page" to page.toString()), session)
+        val rows = root.child("__T")?.elements().orEmpty().filter { it.tagName == "item" }
+        if (root.child("__T") == null && root.child("__ROWS") == null) webReaderError()
+        val items = rows.mapNotNull { row ->
+            val post = row.child("__P") ?: return@mapNotNull null
+            val tid = row.value("tid").takeIf(PositiveWebId::matches) ?: return@mapNotNull null
+            val pid = post.value("pid").takeIf(PositiveWebId::matches) ?: return@mapNotNull null
+            val blocks = ngaPostBody(post.value("content"))
+            val summary = buildList {
+                for (block in blocks) {
+                    when (block) {
+                        is ContentBlock.Text -> if (block.text.isNotBlank()) add(block.text)
+                        is ContentBlock.Image -> add("[图片]")
+                        is ContentBlock.Link -> if (block.text.isNotBlank()) add(block.text)
+                        is ContentBlock.Quote -> add(block.title)
+                        is ContentBlock.Fold -> add(block.title)
+                    }
+                }
+            }.joinToString(" ")
+            UserReplyItem(pid, tid, Jsoup.parse(row.value("subject").decodeWebText()).text(),
+                summary,
+                post.value("postdate").toLongOrNull() ?: 0L,
+                row.child("parent")?.elements()?.getOrNull(2)?.textContent.orEmpty().decodeWebText(),
+                post.value("author").decodeWebText())
+        }.distinctBy { it.postId }
+        if (rows.isNotEmpty() && items.isEmpty()) webReaderError()
+        val total = root.value("__ROWS").toIntOrNull()
+        val perPage = root.value("__T__ROWS_PAGE").toIntOrNull()?.takeIf { it > 0 } ?: 35
+        return MessagePage(items, if (total != null) page < totalPages(total, perPage) else rows.size >= perPage)
+    }
+
     fun searchTopics(session: NgaSession?, query: String, forum: ForumItem? = null): List<TopicItem> {
         val scope = forum?.searchScopeParameter()
         val parameters = mapOf("key" to query, "page" to "1")

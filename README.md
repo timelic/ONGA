@@ -35,7 +35,7 @@ ONGA 是一个面向 NGA 社区的 Android 原生第三方客户端。界面基�
 ./gradlew :app:assembleRelease
 ```
 
-如需使用自有签名证书，可通过 `-PreleaseKeystore=/path/to/keystore.jks` 及环境变量 `ONGA_KEYSTORE_PASSWORD`、`ONGA_KEY_ALIAS`、`ONGA_KEY_PASSWORD` 指定。
+如需使用自有签名证书、真机覆盖安装或 Baseline Profile 性能测试，请参阅 [构建与部署指南](docs/BUILD.md)。
 
 ## 项目结构
 

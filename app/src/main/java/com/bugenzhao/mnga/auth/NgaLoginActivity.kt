@@ -280,9 +280,9 @@ class NgaLoginActivity : Activity() {
             (() => {
                 if (window.top !== window || location.pathname !== "$LoginPath" ||
                     (location.origin !== "${LoginOrigins[0]}" && location.origin !== "${LoginOrigins[1]}")) return null;
-                if (!window.__bungaAccount && !window.__API) {
+                if (!window.__ongaAccount && !window.__API) {
                     const account = { session: null };
-                    window.__bungaAccount = account;
+                    window.__ongaAccount = account;
                     window.__API = {
                         get: (action, value) => {
                             if (action === "appid") return "5004";
@@ -303,7 +303,7 @@ class NgaLoginActivity : Activity() {
                 const form = document.getElementById("main");
                 return {
                     ready: Boolean(form && form.childElementCount),
-                    session: window.__bungaAccount ? window.__bungaAccount.session : null
+                    session: window.__ongaAccount ? window.__ongaAccount.session : null
                 };
             })()
         """.trimIndent()

@@ -7,5 +7,3 @@ local.properties
 *.jks
 *.p12
 .DS_Store
-
-native-generated/

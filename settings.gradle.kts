@@ -16,5 +16,5 @@ dependencyResolutionManagement {
         maven("https://maven.aliyun.com/repository/central")
     }
 }
-rootProject.name = "NGAClient"
+rootProject.name = "ONGA"
 include(":app")

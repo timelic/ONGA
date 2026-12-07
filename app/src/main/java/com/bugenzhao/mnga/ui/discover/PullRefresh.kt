@@ -35,6 +35,12 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import com.bugenzhao.mnga.ui.reader.ArcFrame
+import com.bugenzhao.mnga.ui.reader.LoaderCanvas
+import com.bugenzhao.mnga.ui.reader.drawWavyArc
+import com.bugenzhao.mnga.ui.reader.rememberLoaderTime
+import com.bugenzhao.mnga.ui.reader.spinningArc
+import com.bugenzhao.mnga.ui.reader.wavePhase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay

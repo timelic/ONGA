@@ -10,36 +10,30 @@ android {
     }
 
     defaultConfig {
-        applicationId = providers.gradleProperty("applicationIdOverride").orElse("local.mnga.login").get()
+        applicationId = providers.gradleProperty("applicationIdOverride").orElse("com.timelic.onga").get()
         minSdk = 26
         targetSdk = 35
         versionCode = 14
         versionName = "0.9.3"
     }
 
-    val pilotKeystore = providers.gradleProperty("pilotKeystore")
-    val signPreviewRelease = providers.gradleProperty("signPreviewRelease").map(String::toBoolean).getOrElse(false)
-    require(!signPreviewRelease || (defaultConfig.applicationId == "local.bunga.preview" && !pilotKeystore.isPresent)) {
-        "signPreviewRelease requires applicationIdOverride=local.bunga.preview and no pilotKeystore"
-    }
-    if (pilotKeystore.isPresent) {
-        signingConfigs.create("pilot") {
-            storeFile = file(pilotKeystore.get())
-            storePassword = providers.environmentVariable("NGA_PILOT_SIGNING_PASSWORD").get()
-            keyPassword = storePassword
-            keyAlias = "eval"
+    val releaseKeystore = providers.gradleProperty("releaseKeystore")
+    if (releaseKeystore.isPresent) {
+        signingConfigs.create("release") {
+            val keystorePassword = providers.environmentVariable("ONGA_KEYSTORE_PASSWORD").get()
+            storeFile = file(releaseKeystore.get())
+            storePassword = keystorePassword
+            keyAlias = providers.environmentVariable("ONGA_KEY_ALIAS").orElse("onga").get()
+            keyPassword = providers.environmentVariable("ONGA_KEY_PASSWORD").orElse(keystorePassword).get()
         }
     }
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.findByName(if (signPreviewRelease) "debug" else "pilot")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-        }
-        debug {
-            signingConfigs.findByName("pilot")?.let { signingConfig = it }
         }
     }
 

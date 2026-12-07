@@ -1,6 +1,5 @@
 package com.bugenzhao.mnga
 
-import android.graphics.Typeface
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,7 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
@@ -142,11 +141,10 @@ internal fun ProfilePage(
     }
 }
 
+private val StatNumerals = FontFamily(Font(R.font.oolong_bebas))
+
 @Composable
-internal fun rememberStatNumerals(): FontFamily {
-    val assets = LocalContext.current.assets
-    return remember(assets) { FontFamily(Typeface.createFromAsset(assets, "bebas.ttf")) }
-}
+internal fun rememberStatNumerals(): FontFamily = StatNumerals
 
 @Composable
 private fun ProfileShortcut(

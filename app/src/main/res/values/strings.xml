@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Bunga</string>
+    <string name="app_name">ONGA</string>
     <style name="Theme.NgaClient" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowLightStatusBar">true</item>

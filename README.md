@@ -49,7 +49,7 @@ ONGA 是一个面向 NGA 社区的 Android 原生第三方客户端。界面基�
 本项目遵循 [GNU General Public License v3.0](LICENSE) 开源。
 
 - [Oolong](https://github.com/HuanCheng65/Oolong) (`caaa39ef`, GPL-3.0)：界面设计系统与组件参考。
-- [MNGA](https://github.com/BugenZhao/MNGA) (`f65afa9`)：经作者授权参考接口实现，并包含其整理的 NGA 表情与默认版面图标。
+- [MNGA](https://github.com/BugenZhao/MNGA)：参考学习了应用架构与设计思路。
 - [DiceBear Rings](https://www.dicebear.com/styles/rings/) (`11.2.0`)：离线默认头像图案，许可声明见 `app/src/main/assets/dicebear/NOTICE`。
 - [Bebas](https://github.com/dharmatype/Bebas#license)（Ryoichi Tsunekawa）：楼层与统计数字字体。
 

@@ -57,6 +57,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import com.bugenzhao.mnga.R
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -265,18 +267,30 @@ internal fun OolongTopicCard(
     topic: TopicItem, showForum: Boolean, onClick: () -> Unit,
     onTag: (String) -> Unit, onAuthor: (() -> Unit)?,
 ) {
+    val destination = topic.destination
+    val kindLabel = destination?.let { if (it.key.startsWith("s:")) "合集" else "子版面" }
     Card(
         onClick = onClick,
-        modifier = Modifier.semantics { contentDescription = "主题 ${topic.title}" },
+        modifier = Modifier.semantics {
+            contentDescription = if (kindLabel != null) "$kindLabel ${topic.title}" else "主题 ${topic.title}"
+        },
         header = {
-            UserHeader(
-                name = topic.author,
-                avatar = topic.authorAvatar,
-                userId = topic.authorId,
-                topicId = topic.id,
-                time = topic.publishedAt,
-                onClick = onAuthor,
-            )
+            if (destination != null && kindLabel != null) {
+                SubforumHeader(
+                    iconUrl = destination.iconUrl,
+                    label = kindLabel,
+                    time = topic.publishedAt,
+                )
+            } else {
+                UserHeader(
+                    name = topic.author,
+                    avatar = topic.authorAvatar,
+                    userId = topic.authorId,
+                    topicId = topic.id,
+                    time = topic.publishedAt,
+                    onClick = onAuthor,
+                )
+            }
         },
         content = {
             Column {
@@ -286,21 +300,60 @@ internal fun OolongTopicCard(
         },
         action = {
             FeedCardActions(
-                forum = { ThreadBadges(topic.forumName.takeIf { showForum }, topic.tags, onTag) },
+                forum = {
+                    val boardBadge = kindLabel ?: topic.forumName.takeIf { showForum }
+                    ThreadBadges(boardBadge, topic.tags, onTag)
+                },
             ) {
-                ActionBtn(
-                    icon = {
+                if (kindLabel != null) {
+                    Box(
+                        modifier = Modifier.height(28.dp).padding(horizontal = 8.dp)
+                            .semantics { contentDescription = "进入$kindLabel" },
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Icon(
-                            DiscoverIcons.Comment, contentDescription = null,
+                            painter = painterResource(R.drawable.oolong_setting_chevron),
+                            contentDescription = null,
                             tint = mutedColor(),
+                            modifier = Modifier.size(20.dp),
                         )
-                    },
-                    text = { Text("${topic.replies}", fontSize = 13.sp, color = mutedColor()) },
-                    modifier = Modifier.semantics { contentDescription = "${topic.replies} 条回复" },
-                )
+                    }
+                } else {
+                    ActionBtn(
+                        icon = {
+                            Icon(
+                                DiscoverIcons.Comment, contentDescription = null,
+                                tint = mutedColor(),
+                            )
+                        },
+                        text = { Text("${topic.replies}", fontSize = 13.sp, color = mutedColor()) },
+                        modifier = Modifier.semantics { contentDescription = "${topic.replies} 条回复" },
+                    )
+                }
             }
         },
     )
+}
+
+@Composable
+private fun SubforumHeader(iconUrl: String, label: String, time: Long) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        ForumIcon(iconUrl, 32.dp)
+        Spacer(Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                label, style = MaterialTheme.typography.subtitle1, fontSize = 13.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (time > 0) {
+                val timestamp = remember(time) { relativeTime(time) }
+                Text(
+                    timestamp, style = MaterialTheme.typography.caption,
+                    fontSize = 11.sp, color = mutedColor(),
+                )
+            }
+        }
+    }
 }
 
 @Composable

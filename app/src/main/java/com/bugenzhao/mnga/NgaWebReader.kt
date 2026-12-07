@@ -178,49 +178,69 @@ private fun Element.toTopicPage(
         row.tagName == "item" && (scope == null || scope.matchesSearchBoard(row.value(scope.first)))
     }
     if (rows == null && child("__T") == null) webReaderError()
-    val items = topics.mapNotNull { it.toTopic(forumName) }.distinctBy(TopicItem::id)
-    if (topics.isNotEmpty() && items.isEmpty()) webReaderError()
+    val subforumByKey = LinkedHashMap<String, SubforumMeta>()
+    val subforumByMirrorTid = LinkedHashMap<String, SubforumMeta>()
     val subforums = board?.child("sub_forums")?.elements().orEmpty().mapNotNull { sub ->
         val values = sub.elements()
         val id = values.firstOrNull()?.textContent.orEmpty().trim()
         val name = values.getOrNull(1)?.textContent.orEmpty().decodeWebText()
+        val description = values.getOrNull(2)?.textContent.orEmpty().decodeWebText()
+        val mirrorTid = values.getOrNull(3)?.textContent.orEmpty().trim().takeIf(PositiveWebId::matches)
         val isBoard = sub.tagName == "item"
         val valid = if (isBoard) id.matches(WebBoardId) else id.matches(PositiveWebId)
         if (valid && name.isNotBlank()) {
-            ForumItem(if (isBoard) "f:$id" else "s:$id", name, "$WebIconPath$id.png")
+            val forum = ForumItem(if (isBoard) "f:$id" else "s:$id", name, "$WebIconPath$id.png")
+            val meta = SubforumMeta(forum, description)
+            subforumByKey.putIfAbsent(forum.key, meta)
+            if (mirrorTid != null) subforumByMirrorTid.putIfAbsent(mirrorTid, meta)
+            forum
         } else null
     }.distinctBy(ForumItem::key)
+    val subforumIndex = SubforumIndex(subforumByKey, subforumByMirrorTid)
+    val items = topics.mapNotNull { it.toTopic(forumName, subforumIndex) }.distinctBy(TopicItem::id)
+    if (topics.isNotEmpty() && items.isEmpty()) webReaderError()
     return TopicPage(items, totalPages(rows ?: items.size, value("__T__ROWS_PAGE").toIntOrNull() ?: 35).coerceAtLeast(page), subforums)
 }
 
-private fun Element.toTopic(defaultForum: String = ""): TopicItem? {
+private fun Element.toTopic(defaultForum: String = "", subforums: SubforumIndex = SubforumIndex()): TopicItem? {
     val id = value("quote_from").takeIf(PositiveWebId::matches) ?: value("tid").takeIf(PositiveWebId::matches) ?: return null
     val (title, tags) = value("subject").decodeWebText().titleAndTags()
     val uid = value("authorid")
     val name = value("author").decodeWebText()
     val anonymous = webAnonymous(uid, name)
     val type = value("type").toLongOrNull() ?: 0L
-    val destination = when {
-        type and 0x8000L != 0L -> ForumItem("s:$id", title, "$WebIconPath$id.png")
+    val destinationKey = when {
+        type and 0x8000L != 0L -> "s:$id"
         type and 0x200000L != 0L -> child("topic_misc_var")?.elements()?.firstOrNull()
-            ?.textContent?.trim()?.takeIf(WebBoardId::matches)?.let { ForumItem("f:$it", title, "$WebIconPath$it.png") }
+            ?.textContent?.trim()?.takeIf(WebBoardId::matches)?.let { "f:$it" }
+            ?: decodeTopicMiscMirrorFid(value("topic_misc"))?.takeIf(WebBoardId::matches)?.let { "f:$it" }
+            ?: subforums.byMirrorTid[id]?.forum?.key
         else -> null
+    }
+    val destinationMeta = destinationKey?.let { subforums.byKey[it] }
+    val destination = destinationKey?.let { key ->
+        val icon = destinationMeta?.forum?.iconUrl?.takeIf(String::isNotBlank)
+            ?: "$WebIconPath${key.substringAfter(':')}.png"
+        ForumItem(key, title, icon)
     }
     val parent = child("parent")?.elements()?.getOrNull(2)?.textContent.orEmpty().decodeWebText()
     val access = Uri.parse(value("tpcurl")).takeIf(Uri::isHierarchical)?.getQueryParameter("fav")
         ?.takeIf(WebFavoriteAccessCode::matches).orEmpty()
     val pictures = child("attachs")?.elements().orEmpty().mapNotNull { webAttachment(it.value("attachurl")) }
         .distinct().take(3)
+    val postDate = value("postdate").toLongOrNull() ?: 0L
+    val lastPost = value("lastpost").toLongOrNull() ?: 0L
     return TopicItem(
         id = id,
         title = title,
         author = webDisplayName(name, anonymous, root = true),
         replies = value("replies").toIntOrNull()?.coerceAtLeast(0) ?: 0,
+        summary = destinationMeta?.description.orEmpty(),
         accessCode = access,
         destination = destination,
         forumName = parent.ifBlank { defaultForum },
         forumKey = ngaForumKey(value("fid"), value("stid")),
-        publishedAt = value("postdate").toLongOrNull() ?: 0,
+        publishedAt = if (destination != null && lastPost > 0L) lastPost else postDate,
         authorId = uid.takeIf { !anonymous && it.matches(PositiveWebId) }.orEmpty(),
         tags = tags,
         previewImages = pictures,

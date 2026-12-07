@@ -2,6 +2,7 @@ package com.bugenzhao.mnga
 
 import android.net.Uri
 import android.text.Html
+import android.util.Base64
 import com.bugenzhao.mnga.auth.NgaSession
 import org.json.JSONArray
 import org.json.JSONException
@@ -133,7 +134,9 @@ internal class NgaAppApi {
             "recommend" to "0",
         ))
         val rows = list.data.getJSONArrayOrEmpty("data")
-        val results = rows.topics(list.data.string("attachPrefix"), forum.name, boardName = forumName)
+        val subforumRows = list.data.optJSONArray("subForum")?.objects().orEmpty()
+        val subforumIndex = buildAppSubforumIndex(subforumRows)
+        val results = rows.topics(list.data.string("attachPrefix"), forum.name, subforumIndex, boardName = forumName)
         val current = list.envelope.optInt("currentPage", page).takeIf { it > 0 } ?: page
         val total = list.envelope.optLong("total", -1)
         if (current != page && rows.length() != 0) invalidResponse()
@@ -145,8 +148,7 @@ internal class NgaAppApi {
             current == 1 -> rows.length() < total
             else -> true
         }
-        val subforums = list.data.optJSONArray("subForum")?.objects().orEmpty()
-            .mapNotNull { it.toForum() }.distinctBy(ForumItem::key)
+        val subforums = subforumRows.mapNotNull { it.toForum() }.distinctBy(ForumItem::key)
         return TopicPage(results, if (more) page + 1 else page, subforums)
     }
 
@@ -288,16 +290,93 @@ private fun JSONObject.appVotes() = PostVotes(
     dislikes = string("vote_bad").toIntOrNull()?.coerceAtLeast(0),
 )
 
+private const val ForumIconBase = "https://img4.nga.cn/ngabbs/nga_classic/f/app/"
+
+internal data class SubforumMeta(val forum: ForumItem, val description: String = "")
+
+internal class SubforumIndex(
+    val byKey: Map<String, SubforumMeta> = emptyMap(),
+    val byMirrorTid: Map<String, SubforumMeta> = emptyMap(),
+)
+
+private fun buildAppSubforumIndex(rows: List<JSONObject>): SubforumIndex {
+    if (rows.isEmpty()) return SubforumIndex()
+    val byKey = LinkedHashMap<String, SubforumMeta>()
+    val byMirrorTid = LinkedHashMap<String, SubforumMeta>()
+    for (row in rows) {
+        val forum = row.toForum() ?: continue
+        val description = row.string("info").ifBlank { row.string("description") }.htmlText()
+        val meta = SubforumMeta(forum, description)
+        byKey.putIfAbsent(forum.key, meta)
+        val mirrorTid = row.string("mirror_tid").ifBlank { row.string("tid") }
+            .ifBlank { row.string("stid") }
+            .takeIf(PositiveId::matches)
+        if (mirrorTid != null) byMirrorTid.putIfAbsent(mirrorTid, meta)
+    }
+    return SubforumIndex(byKey, byMirrorTid)
+}
+
+/**
+ * Decodes NGA's base64 `topic_misc` binary records (`[tag: u8][value: be i32]`).
+ * Tag `3` stores the mirror target board `fid` (can be negative).
+ */
+internal fun decodeTopicMiscMirrorFid(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val bytes = try {
+        val normalized = trimmed.replace('-', '+').replace('_', '/')
+        Base64.decode(normalized, Base64.DEFAULT)
+    } catch (_: IllegalArgumentException) {
+        return null
+    }
+    var offset = 0
+    while (offset + 5 <= bytes.size) {
+        val tag = bytes[offset].toInt() and 0xFF
+        val value = ((bytes[offset + 1].toInt() and 0xFF) shl 24) or
+            ((bytes[offset + 2].toInt() and 0xFF) shl 16) or
+            ((bytes[offset + 3].toInt() and 0xFF) shl 8) or
+            (bytes[offset + 4].toInt() and 0xFF)
+        if (tag == 3 && value != 0) return value.toString()
+        offset += 5
+    }
+    return null
+}
+
+private fun JSONObject.extractMirrorFid(): String? {
+    val array = optJSONArray("topic_misc_var")
+    if (array != null && array.length() > 0) {
+        val first = array.optString(0).trim()
+        if (first.matches(BoardId)) return first
+    }
+    val obj = optJSONObject("topic_misc_var")
+    if (obj != null) {
+        for (key in listOf("0", "1")) {
+            val candidate = obj.string(key).trim()
+            if (candidate.matches(BoardId)) return candidate
+        }
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val candidate = obj.string(keys.next()).trim()
+            if (candidate.matches(BoardId)) return candidate
+        }
+    }
+    return decodeTopicMiscMirrorFid(string("topic_misc"))?.takeIf(BoardId::matches)
+}
+
 private fun JSONArray.topics(
-    prefix: String, board: String, boardName: (String) -> String,
+    prefix: String, board: String,
+    subforums: SubforumIndex = SubforumIndex(),
+    boardName: (String) -> String,
 ): List<TopicItem> {
-    val topics = objects().mapNotNull { it.toTopic(prefix, board, boardName) }.distinctBy(TopicItem::id)
+    val topics = objects().mapNotNull { it.toTopic(prefix, board, subforums, boardName) }.distinctBy(TopicItem::id)
     if (topics.isEmpty() && length() > 0) invalidResponse()
     return topics
 }
 
 private fun JSONObject.toTopic(
-    prefix: String, board: String, boardName: (String) -> String,
+    prefix: String, board: String,
+    subforums: SubforumIndex = SubforumIndex(),
+    boardName: (String) -> String,
 ): TopicItem? {
     val id = string("quote_from").takeIf(PositiveId::matches) ?: string("tid").takeIf(PositiveId::matches) ?: return null
     val subject = string("subject").htmlText()
@@ -311,9 +390,15 @@ private fun JSONObject.toTopic(
     val flags = optLong("type")
     val alias = when {
         flags and 0x8000L != 0L -> "s:$id"
-        flags and 0x200000L != 0L -> (optJSONArray("topic_misc_var")?.optString(0)
-            ?: optJSONObject("topic_misc_var")?.string("0"))?.takeIf(BoardId::matches)?.let { "f:$it" }
+        flags and 0x200000L != 0L -> extractMirrorFid()?.let { "f:$it" }
+            ?: subforums.byMirrorTid[id]?.forum?.key
         else -> null
+    }
+    val destinationMeta = alias?.let { subforums.byKey[it] }
+    val destination = alias?.let { key ->
+        val icon = destinationMeta?.forum?.iconUrl?.takeIf(String::isNotBlank)
+            ?: "$ForumIconBase${key.substringAfter(':')}.png"
+        ForumItem(key, title, icon)
     }
     val parent = optJSONObject("parent")?.string("2").orEmpty()
         .ifBlank { optJSONArray("parent")?.optString(2).orEmpty() }
@@ -322,18 +407,21 @@ private fun JSONObject.toTopic(
     val media = optJSONArray("attachs") ?: optJSONObject("post")?.optJSONArray("attachs")
     val attachments = media?.objects().orEmpty()
         .mapNotNull { listImage(prefix, it.string("attachurl")) }.distinct().take(3)
+    val postDate = optLong("postdate")
+    val lastPost = optLong("lastpost")
     return TopicItem(
         id = id,
         title = title,
         author = if (authorName.startsWith("#anony_")) "匿名用户" else authorName.ifBlank { "论坛用户" },
         replies = optInt("replies").coerceAtLeast(0),
+        summary = destinationMeta?.description.orEmpty(),
         accessCode = accessCode,
-        destination = alias?.let { ForumItem(it, title) },
+        destination = destination,
         favored = optInt("favored") != 0 || optBoolean("favored"),
         forumName = parent.htmlText().ifBlank { string("forumname").htmlText() }
             .ifBlank { board }.ifBlank { boardName(string("fid")).htmlText() },
         forumKey = ngaForumKey(string("fid"), string("stid")),
-        publishedAt = optLong("postdate"),
+        publishedAt = if (destination != null && lastPost > 0L) lastPost else postDate,
         authorAvatar = if (anonymous) "" else sequenceOf(
             string("authoravatar"), string("author_avatar"), string("avatar"), rawAuthor?.string("avatar").orEmpty(),
         ).firstNotNullOfOrNull(::safeAvatar).orEmpty(),
